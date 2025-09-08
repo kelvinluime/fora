@@ -1,0 +1,52 @@
+# Binaries for programs and plugins
+focora
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Go workspace file
+go.work
+
+# Build artifacts
+dist/
+manpages/
+completions/
+pkg/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+*.log
+
+# Local environment files
+.env
+.env.local
+.env.*.local
+
+# Application specific
+.focora/
+*.db
+
+# Temporary files
+*.tmp
+*.temp
+
+# VHS 
+focora.gif

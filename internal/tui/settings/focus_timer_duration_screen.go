@@ -1,0 +1,8 @@
+package settings
+
+// Focus timer duration screen now uses the generic timer duration screen
+// This file is kept for compatibility but delegates to the new implementation
+
+type focusTimerDurationScreenModel = timerDurationScreenModel
+
+// NewFocusTimerDurationScreen is now defined in timer_duration_screen.go
