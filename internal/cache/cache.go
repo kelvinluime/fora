@@ -1,8 +1,8 @@
 package cache
 
 import (
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/db"
 )
 
 func GetCachedCards() ([]trello.Card, error) {

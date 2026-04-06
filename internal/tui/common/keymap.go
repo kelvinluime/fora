@@ -18,9 +18,13 @@ func NewKeymapBuilder() *KeymapBuilder {
 
 // AddKey adds a key binding to the builder
 func (kb *KeymapBuilder) AddKey(name string, keys []string, help string) *KeymapBuilder {
+	displayKey := keys[0]
+	if displayKey == " " {
+		displayKey = "space"
+	}
 	kb.bindings[name] = key.NewBinding(
 		key.WithKeys(keys...),
-		key.WithHelp(keys[0], help),
+		key.WithHelp(displayKey, help),
 	)
 	return kb
 }
@@ -41,9 +45,11 @@ func (kb *KeymapBuilder) Build() map[string]key.Binding {
 // TimerKeymap creates a standard timer keymap
 func TimerKeymap() map[string]key.Binding {
 	return NewKeymapBuilder().
-		AddKey("pauseUnpause", []string{"p"}, "pause/unpause").
-		AddKey("reset", []string{"r"}, "reset").
+		AddKey("toggle", []string{" "}, "pause/resume").
 		AddKey("skip", []string{"s"}, "skip").
+		AddKey("reset", []string{"r"}, "reset").
+		AddKey("activity", []string{"a"}, "activity").
+		AddKey("description", []string{"enter"}, "description").
 		AddCommonKey("back").
 		AddCommonKey("quit").
 		Build()

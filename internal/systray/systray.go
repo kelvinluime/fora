@@ -1,7 +1,11 @@
+//go:build !headless
+// +build !headless
+
 package systray
 
 import (
 	"fmt"
+	"os/exec"
 	"strconv"
 
 	"github.com/getlantern/systray"
@@ -13,9 +17,10 @@ type SystrayMsg struct {
 }
 
 var (
-	mPauseUnpause *systray.MenuItem
+	mPauseResume *systray.MenuItem
 	mSkip         *systray.MenuItem
 	mReset        *systray.MenuItem
+	mShowUI       *systray.MenuItem
 )
 
 const titleMaxLength = 37
@@ -39,16 +44,16 @@ func Run(fc <-chan SystrayMsg, tc chan<- SystrayMsg) {
 					timeLeft = "25:00"
 				}
 
-				setTimerTitle(msg.CachedFocused, timeLeft, title)
+				setTimerTitle(msg.CachedFocused, timeLeft, title, false)
 			case BackPageMessage:
-				systray.SetTitle("Focora")
+				systray.SetTitle("Fora")
 			case TickTimerMessage:
 				focused, err := strconv.ParseBool(msg.Title)
 				if err != nil {
 					focused = true
 				}
-				setTimerTitle(focused, msg.TimeLeft, msg.Title)
-				updatePauseUnpauseText(msg.Paused)
+				setTimerTitle(focused, msg.TimeLeft, msg.Title, msg.Paused)
+				updatePauseResumeText(msg.Paused)
 			case ScreenChangeMessage:
 				updateMenuItemsState(msg.OnTimerScreen)
 			}
@@ -60,38 +65,48 @@ func Run(fc <-chan SystrayMsg, tc chan<- SystrayMsg) {
 	}, nil)
 }
 
-func setTimerTitle(focused bool, timeLeft string, title string) {
+func showUI() {
+	exec.Command("osascript",
+		"-e", "tell application \"Terminal\" to set index of (first window whose name contains \"Fora\") to 1",
+		"-e", "tell application \"Terminal\" to activate").Run()
+}
+
+func setTimerTitle(focused bool, timeLeft string, title string, paused bool) {
 	if len(title) > titleMaxLength {
 		title = title[:titleMaxLength] + "..."
 	}
 
-	if focused {
-		systray.SetTitle(fmt.Sprintf("%s %s", title, timeLeft))
+	var displayTitle string
+	if paused {
+		displayTitle = fmt.Sprintf("%s %s (paused)", title, timeLeft)
+	} else {
+		displayTitle = fmt.Sprintf("%s %s", title, timeLeft)
 	}
-	systray.SetTitle(fmt.Sprintf("%s %s", title, timeLeft))
+
+	systray.SetTitle(displayTitle)
 }
 
-func updatePauseUnpauseText(paused bool) {
-	if mPauseUnpause != nil {
+func updatePauseResumeText(paused bool) {
+	if mPauseResume != nil {
 		if paused {
-			mPauseUnpause.SetTitle("Unpause")
-			mPauseUnpause.SetTooltip("Unpause")
+			mPauseResume.SetTitle("Resume")
+			mPauseResume.SetTooltip("Resume")
 		} else {
-			mPauseUnpause.SetTitle("Pause")
-			mPauseUnpause.SetTooltip("Pause")
+			mPauseResume.SetTitle("Pause")
+			mPauseResume.SetTooltip("Pause")
 		}
 	}
 }
 
 func updateMenuItemsState(onTimerScreen bool) {
-	if mPauseUnpause != nil {
+	if mPauseResume != nil {
 		if onTimerScreen {
-			mPauseUnpause.Enable()
+			mPauseResume.Enable()
 		} else {
-			mPauseUnpause.Disable()
+			mPauseResume.Disable()
 			// Reset to "Pause" text when leaving timer screen
-			mPauseUnpause.SetTitle("Pause")
-			mPauseUnpause.SetTooltip("Pause")
+			mPauseResume.SetTitle("Pause")
+			mPauseResume.SetTooltip("Pause")
 		}
 	}
 	if mSkip != nil {
@@ -117,11 +132,14 @@ func Quit() {
 func onReady(tc chan<- SystrayMsg) {
 	// systray.SetTemplateIcon(icon.Data, icon.Data)
 	go func() {
-		systray.SetTitle("Focora")
 
-		mPauseUnpause = systray.AddMenuItem("Pause", "Pause")
+		systray.SetTitle("Fora")
+		mPauseResume = systray.AddMenuItem("Pause", "Pause")
 		mSkip = systray.AddMenuItem("Skip", "Skip")
 		mReset = systray.AddMenuItem("Reset", "Reset")
+		systray.AddSeparator()
+		mShowUI = systray.AddMenuItem("Show UI", "Show UI")
+		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("Quit", "Quit")
 
 		// Initially disable timer-related menu items since app doesn't start on timer screen
@@ -131,7 +149,7 @@ func onReady(tc chan<- SystrayMsg) {
 
 		for {
 			select {
-			case <-mPauseUnpause.ClickedCh:
+			case <-mPauseResume.ClickedCh:
 				tc <- SystrayMsg{
 					Data: PauseTimerMessage{},
 				}
@@ -147,6 +165,8 @@ func onReady(tc chan<- SystrayMsg) {
 				tc <- SystrayMsg{
 					Data: QuitMessage{},
 				}
+			case <-mShowUI.ClickedCh:
+				showUI()
 			}
 		}
 	}()

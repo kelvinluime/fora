@@ -8,11 +8,11 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/cache"
-	"github.com/kelvinluime/focora/internal/systray"
-	"github.com/kelvinluime/focora/internal/tui"
-	"github.com/kelvinluime/focora/styles"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/cache"
+	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/styles"
 	"github.com/spf13/viper"
 )
 
@@ -22,6 +22,7 @@ type SelectBoardScreenModel struct {
 	spinner                spinner.Model
 	isFetchingTrelloBoards bool
 	currentBoardTitle      string
+	hasCachedBoards        bool
 }
 
 func NewSelectBoardScreen() SelectBoardScreenModel {
@@ -33,6 +34,9 @@ func NewSelectBoardScreen() SelectBoardScreenModel {
 	)
 
 	boardsList.Title = "boards"
+	boardsList.Styles.TitleBar = boardsList.Styles.TitleBar.PaddingLeft(0)
+	boardsList.Styles.PaginationStyle = boardsList.Styles.PaginationStyle.PaddingLeft(0)
+	boardsList.Styles.HelpStyle = boardsList.Styles.HelpStyle.PaddingLeft(0)
 	boardsList.SetShowStatusBar(false)
 	boardsList.StatusMessageLifetime = 3 * time.Second
 
@@ -60,7 +64,8 @@ func (m SelectBoardScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		h, v := styles.AppStyle.GetFrameSize()
-		m.boardsList.SetSize(msg.Width-h, msg.Height-v)
+		headerLines := 2 // board title + blank line
+		m.boardsList.SetSize(msg.Width-h, msg.Height-v-headerLines)
 	case systray.SystrayMsg:
 		switch msg.Data.(type) {
 		case systray.QuitMessage:
@@ -102,14 +107,17 @@ func (m SelectBoardScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.isFetchingTrelloBoards = false
 
 		if msg.err != nil {
+			if m.hasCachedBoards {
+				break
+			}
 			switch msg.err.(type) {
 			case viper.ConfigFileNotFoundError:
-				return m, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please create a config file in: ~/.focora/credential"))
+				return m, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please create a config file in: ~/.fora/credential"))
 			default:
 				if strings.HasPrefix(msg.err.Error(), "HTTP request failure on ") {
 					statusCode := strings.Split(msg.err.Error(), "\n")[1]
 					if strings.Contains(statusCode, "401") {
-						return m, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please check your Trello API key and token in ~/.focora/credential"))
+						return m, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please check your Trello API key and token in ~/.fora/credential"))
 					} else {
 						return m, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle("Unable to fetch boards: " + statusCode))
 					}
@@ -147,12 +155,10 @@ func (m SelectBoardScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.currentBoardTitle = msg.boardTitle
 	case getCurrentBoardTitleMessage:
-		if msg.err != nil {
-			cmds = append(cmds, m.boardsList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error())))
+		if msg.err == nil {
+			m.currentBoardTitle = msg.title
+			cmds = append(cmds, cache.CacheBoardTitle(msg.title))
 		}
-
-		m.currentBoardTitle = msg.title
-		cmds = append(cmds, cache.CacheBoardTitle(msg.title))
 
 	case cacheBoardsMessage:
 		if msg.err != nil {
@@ -161,7 +167,8 @@ func (m SelectBoardScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.boardsList.StopSpinner()
 	case queryCachedBoardsMessage:
-		if msg.err == nil {
+		if msg.err == nil && len(msg.boards) > 0 {
+			m.hasCachedBoards = true
 			boards := sortBoards(msg.boards)
 			newItems := make([]list.Item, 0, len(boards))
 
@@ -215,17 +222,14 @@ func sortBoards(boards []*trello.Board) []*trello.Board {
 func (m SelectBoardScreenModel) View() string {
 	var sb = strings.Builder{}
 
-	if m.isFetchingTrelloBoards {
-		sb.WriteString(m.spinner.View())
-		sb.WriteString(" ")
-	} else {
-		sb.WriteString("  ")
-	}
-
 	sb.WriteString("current board: ")
 	sb.WriteString(activeForegroundBold.Render(m.currentBoardTitle))
 	sb.WriteString("\n\n")
 	sb.WriteString(m.boardsList.View())
 
-	return styles.AppStyle.Render(sb.String())
+	rendered := styles.AppStyle.Render(sb.String())
+	if m.isFetchingTrelloBoards {
+		rendered = strings.Replace(rendered, "    current board:", "  "+m.spinner.View()+" current board:", 1)
+	}
+	return rendered
 }

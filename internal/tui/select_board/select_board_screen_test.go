@@ -3,7 +3,7 @@ package select_board
 import (
 	"testing"
 
-	"github.com/kelvinluime/focora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/api/trello"
 )
 
 func TestSortBoards(t *testing.T) {

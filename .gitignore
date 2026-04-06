@@ -1,5 +1,5 @@
 # Binaries for programs and plugins
-focora
+fora
 
 # Test binary, built with `go test -c`
 *.test
@@ -7,8 +7,9 @@ focora
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 
-# Go workspace file
+# Go workspace files
 go.work
+go.work.sum
 
 # Build artifacts
 dist/
@@ -41,12 +42,14 @@ Thumbs.db
 .env.*.local
 
 # Application specific
-.focora/
+.fora/
 *.db
+.docker-data/
 
 # Temporary files
 *.tmp
 *.temp
 
-# VHS 
-focora.gif
+# VHS recordings
+fora.gif
+fora.tape

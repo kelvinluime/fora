@@ -4,9 +4,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/db"
 )
 
 type getCompletedFocusSessionsTodayMessage struct {
@@ -76,18 +76,33 @@ func getCurrentBoardTitle() tea.Cmd {
 	}
 }
 
+type reloadCachedTimerStateMessage struct {
+	duration int
+	focused  bool
+}
+
+func reloadCachedTimerState() tea.Cmd {
+	return func() tea.Msg {
+		duration, focused, _ := config.GetCachedTimerState()
+		return reloadCachedTimerStateMessage{duration, focused}
+	}
+}
+
 type saveNewFocusSessionMessage struct {
 	err error
 }
 
-func saveNewFocusSession(cardId, cardName, boardName string, duration int) tea.Cmd {
+func saveNewFocusSession(cardId, cardName, boardName, boardId string, duration, chainLength int) tea.Cmd {
 	return func() tea.Msg {
-		_, err := db.ExecuteQuery("INSERT INTO focus_sessions (card_id, card_name, board_name, duration, end_time) VALUES (?, ?, ?, ?, ?)",
+		_, err := db.ExecuteQuery(
+			"INSERT INTO focus_sessions (card_id, card_name, board_name, board_id, duration, end_time, chain_length) VALUES (?, ?, ?, ?, ?, ?, ?)",
 			cardId,
 			cardName,
 			boardName,
+			boardId,
 			duration,
 			time.Now().UTC().Format(time.RFC3339),
+			chainLength,
 		)
 		return saveNewFocusSessionMessage{err}
 	}

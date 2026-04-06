@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/db"
 )
 
 func withTempHome(t *testing.T, fn func()) {
@@ -13,8 +13,12 @@ func withTempHome(t *testing.T, fn func()) {
 	oldHome := os.Getenv("HOME")
 	tmpDir := t.TempDir()
 	os.Setenv("HOME", tmpDir)
-	defer os.Setenv("HOME", oldHome)
-	os.MkdirAll(tmpDir+"/.focora", 0755)
+	defer func() {
+		os.Setenv("HOME", oldHome)
+		db.ResetPool() // ensure the next test gets a fresh pool pointed at its own temp dir
+	}()
+	os.MkdirAll(tmpDir+"/.fora", 0755)
+	db.ResetPool() // reset before init so getPool() picks up the new HOME
 	if err := db.CreateTablesIfNotExist(); err != nil {
 		t.Fatalf("CreateTablesIfNotExist: %v", err)
 	}

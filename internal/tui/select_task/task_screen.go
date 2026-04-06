@@ -1,6 +1,7 @@
 package select_task
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -10,13 +11,15 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/cache"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/systray"
-	"github.com/kelvinluime/focora/internal/tui"
-	"github.com/kelvinluime/focora/internal/tui/timer"
-	"github.com/kelvinluime/focora/styles"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/cache"
+	"github.com/kelvinluime/fora/internal/commands"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/description"
+	"github.com/kelvinluime/fora/internal/tui/timer"
+	"github.com/kelvinluime/fora/styles"
 	"github.com/spf13/viper"
 )
 
@@ -24,6 +27,8 @@ type taskListItem struct {
 	id          string
 	title       string
 	description string
+	due         *time.Time
+	dueComplete bool
 }
 
 func (i taskListItem) ID() string {
@@ -35,11 +40,80 @@ func (i taskListItem) Title() string {
 }
 
 func (i taskListItem) Description() string {
-	return i.description
+	desc := i.description
+
+	// Add due date if present
+	if i.due != nil {
+		dueStr := formatDueDate(i.due, i.dueComplete)
+		desc = desc + " • " + dueStr
+	}
+
+	return desc
 }
 
 func (i taskListItem) FilterValue() string {
 	return i.title
+}
+
+// extractTrelloCardID extracts the card ID from a Trello URL
+// URLs can be in format: https://trello.com/c/CARDID or https://trello.com/c/CARDID/card-name
+func extractTrelloCardID(url string) (string, bool) {
+	// Match Trello card URLs: https://trello.com/c/CARDID or https://trello.com/c/CARDID/anything
+	re := regexp.MustCompile(`^https?://trello\.com/c/([a-zA-Z0-9]+)`)
+	matches := re.FindStringSubmatch(url)
+	if len(matches) > 1 {
+		return matches[1], true
+	}
+	return "", false
+}
+
+// buildCardIndex builds a map from card short ID to card for in-memory mirror resolution.
+func buildCardIndex(cards []*trello.Card) map[string]*trello.Card {
+	index := make(map[string]*trello.Card, len(cards))
+	for _, card := range cards {
+		index[card.ShortLink] = card
+		index[card.ID] = card
+	}
+	return index
+}
+
+// formatDueDate formats a due date with color coding based on status
+func formatDueDate(due *time.Time, dueComplete bool) string {
+	if due == nil {
+		return ""
+	}
+
+	now := time.Now()
+	// Convert UTC time from Trello API to local timezone
+	dueTime := due.Local()
+
+	// Format the date
+	var dateStr string
+	if dueTime.Year() == now.Year() && dueTime.Month() == now.Month() && dueTime.Day() == now.Day() {
+		dateStr = "Today"
+	} else if dueTime.Year() == now.Year() && dueTime.Month() == now.Month() && dueTime.Day() == now.Day()+1 {
+		dateStr = "Tomorrow"
+	} else if dueTime.Before(now.AddDate(0, 0, 7)) && dueTime.After(now) {
+		dateStr = dueTime.Format("Mon Jan 2")
+	} else {
+		dateStr = dueTime.Format("Jan 2, 2006")
+	}
+
+	// Add time if it's set (not just a date)
+	if dueTime.Hour() != 0 || dueTime.Minute() != 0 {
+		dateStr += " " + dueTime.Format("3:04 PM")
+	}
+
+	// Color code based on status
+	if dueComplete {
+		return styles.SuccessStyle.Render("✓ " + dateStr)
+	} else if dueTime.Before(now) {
+		return styles.ErrorStyle.Render("⚠ " + dateStr)
+	} else if dueTime.Before(now.AddDate(0, 0, 1)) {
+		return styles.WarningStyle.Render("⏰ " + dateStr)
+	}
+
+	return styles.SubtleStyle.Render("📅 " + dateStr)
 }
 
 type taskScreenModel struct {
@@ -48,10 +122,12 @@ type taskScreenModel struct {
 	spinner               spinner.Model
 	isFetchingTrelloCards bool
 	currentBoardTitle     string
+	currentBoardId        string
 	isAddingTask          bool
 	taskInput             textinput.Model
 	width                 int
 	height                int
+	hasCachedCards        bool
 }
 
 func NewTaskScreen() taskScreenModel {
@@ -64,6 +140,10 @@ func NewTaskScreen() taskScreenModel {
 	)
 
 	tasksList.Title = "cards"
+	tasksList.Styles.TitleBar = tasksList.Styles.TitleBar.PaddingLeft(0)
+	tasksList.Paginator.ActiveDot = tasksList.Paginator.ActiveDot
+	tasksList.Styles.PaginationStyle = tasksList.Styles.PaginationStyle.PaddingLeft(0)
+	tasksList.Styles.HelpStyle = tasksList.Styles.HelpStyle.PaddingLeft(0)
 	tasksList.SetShowStatusBar(false)
 	tasksList.StatusMessageLifetime = 2 * time.Second
 
@@ -86,7 +166,7 @@ func (m taskScreenModel) Init() tea.Cmd {
 	cmds = append(cmds, cache.QueryCachedBoardTitle())
 	cmds = append(cmds, queryCachedCards())
 	cmds = append(cmds, tea.WindowSize())
-	cmds = append(cmds, tea.SetWindowTitle("Focora"))
+	cmds = append(cmds, tea.SetWindowTitle("Fora"))
 	cmds = append(cmds, m.spinner.Tick)
 	return tea.Batch(cmds...)
 }
@@ -99,7 +179,8 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h, v := styles.AppStyle.GetFrameSize()
 		m.width = msg.Width
 		m.height = msg.Height
-		m.tasksList.SetSize(m.width-h, m.height-v)
+		headerLines := 2 // board title + blank line
+		m.tasksList.SetSize(m.width-h, m.height-v-headerLines)
 
 	case systray.SystrayMsg:
 		switch msg.Data.(type) {
@@ -139,9 +220,6 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(msg, m.delegateKeys.back):
 			return tui.RootScreen.PopScreen()
-		case key.Matches(msg, m.delegateKeys.refresh):
-			m.isFetchingTrelloCards = true
-			cmds = append(cmds, fetchTrelloCards())
 		case key.Matches(msg, m.delegateKeys.moveLeft):
 			item := m.tasksList.SelectedItem()
 			if item == nil {
@@ -183,6 +261,23 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.isAddingTask = true
 			m.taskInput.SetValue("")
 			return m, m.taskInput.Focus()
+		case key.Matches(msg, m.delegateKeys.archiveTask):
+			item := m.tasksList.SelectedItem()
+			if item == nil {
+				return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("No task selected"))
+			}
+
+			taskItem, ok := item.(taskListItem)
+			if !ok {
+				return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Selected item is not a task"))
+			}
+
+			if taskItem.id == "" {
+				return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Selected task has no ID"))
+			}
+
+			m.isFetchingTrelloCards = true
+			return m, archiveTask(taskItem.id)
 		}
 
 	case spinner.TickMsg:
@@ -203,36 +298,27 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case queryCachedCardsMessage:
-		if msg.err == nil {
-			cards := msg.cards
-			newItems := make([]list.Item, 0, len(cards))
-
-			// Sort cached cards to show "doing" list first with newest cards at the top
-			sortedCards := sortCardsByList(cards)
-
-			for _, card := range sortedCards {
-				newItems = append(newItems, taskListItem{
-					id:          card.ID,
-					title:       card.Name,
-					description: card.List.Name,
-				})
-			}
-
-			cmds = append(cmds, m.tasksList.SetItems(newItems))
+		if msg.err == nil && len(msg.cards) > 0 {
+			m.hasCachedCards = true
+			cmds = append(cmds, m.tasksList.SetItems(cardsToItems(msg.cards)))
 		}
 
 		cmds = append(cmds, fetchTrelloCards())
 
 	case fetchTrelloCardsMessage:
 		if msg.err != nil {
+			if m.hasCachedCards {
+				m.isFetchingTrelloCards = false
+				break
+			}
 			switch msg.err.(type) {
 			case viper.ConfigFileNotFoundError:
-				return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please create a config file in: ~/.focora/credential"))
+				return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please create a config file in: ~/.fora/credential"))
 			default:
 				if strings.HasPrefix(msg.err.Error(), "HTTP request failure on ") {
 					statusCode := strings.Split(msg.err.Error(), "\n")[1]
 					if strings.Contains(statusCode, "401") {
-						return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please check your Trello API key and token in ~/.focora/credential"))
+						return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Please check your Trello API key and token in ~/.fora/credential"))
 					} else {
 						return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle("Unable to fetch boards: " + statusCode))
 					}
@@ -242,25 +328,11 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		cards := msg.cards
-		newItems := make([]list.Item, 0, len(cards))
-
-		// Sort cards to show "doing" list first
-		sortedCards := sortCardsByList(cards)
-
-		for _, card := range sortedCards {
-			newItems = append(newItems, taskListItem{
-				id:          card.ID,
-				title:       card.Name,
-				description: card.List.Name,
-			})
-		}
-
 		m.isFetchingTrelloCards = false
-		m.tasksList.SetItems(newItems)
-		
+		m.tasksList.SetItems(cardsToItems(cards))
 		return m, cache.CacheCards(cards)
 
-	case chooseMenuItemMessage:
+	case startTimerMessage:
 		duration, focused, err := config.GetCachedTimerState()
 		if err != nil {
 			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(err.Error()))
@@ -278,14 +350,19 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				CachedFocused:  focused,
 			},
 		})
-		return tui.RootScreen.PushScreen(m, timer.NewTimerScreen(m.currentBoardTitle, msg.itemID, msg.itemTitle))
-	case getCurrentBoardTitleMessage:
-		if msg.err != nil {
-			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error()))
+		return tui.RootScreen.PushScreen(m, timer.NewTimerScreen(m.currentBoardTitle, m.currentBoardId, msg.itemID, msg.itemTitle))
+	case openDescriptionMessage:
+		return tui.RootScreen.PushScreen(m, description.NewDescriptionScreen(msg.itemID, msg.itemTitle))
+	case commands.UpdateDescriptionMessage:
+		if msg.Err != nil {
+			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.Err.Error()))
 		}
-
-		m.currentBoardTitle = msg.title
-		m.isFetchingTrelloCards = true
+	case getCurrentBoardTitleMessage:
+		if msg.err == nil {
+			m.currentBoardTitle = msg.title
+			m.currentBoardId = msg.id
+			m.isFetchingTrelloCards = true
+		}
 	case cache.CacheCardsMessage:
 		if msg.Err != nil {
 			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.Err.Error()))
@@ -298,12 +375,16 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		m.isFetchingTrelloCards = true
+		// Insert immediately with raw name for responsiveness, fetch will resolve mirrors
 		return m, tea.Batch(
 			m.tasksList.NewStatusMessage(styles.StatusMessageStyle("Successfully added task: "+msg.card.Name)),
 			m.tasksList.InsertItem(0, taskListItem{
 				id:          msg.card.ID,
 				title:       msg.card.Name,
-				description: msg.card.List.Name}),
+				description: msg.card.List.Name,
+				due:         msg.card.Due,
+				dueComplete: msg.card.DueComplete,
+			}),
 			fetchTrelloCards(),
 		)
 	case moveTaskRightMessage:
@@ -312,20 +393,8 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error()))
 		}
 
-		// Update the task list directly with the cards from the move operation
-		sortedCards := sortCardsByList(msg.cards)
-		newItems := make([]list.Item, 0, len(sortedCards))
-		for _, card := range sortedCards {
-			newItems = append(newItems, taskListItem{
-				id:          card.ID,
-				title:       card.Name,
-				description: card.List.Name,
-			})
-		}
-
 		m.isFetchingTrelloCards = false
-		m.tasksList.SetItems(newItems)
-		
+		m.tasksList.SetItems(cardsToItems(msg.cards))
 		return m, tea.Batch(
 			m.tasksList.NewStatusMessage(styles.StatusMessageStyle("Task moved right to: "+msg.listName)),
 			cache.CacheCards(msg.cards),
@@ -336,22 +405,22 @@ func (m taskScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error()))
 		}
 
-		// Update the task list directly with the cards from the move operation
-		sortedCards := sortCardsByList(msg.cards)
-		newItems := make([]list.Item, 0, len(sortedCards))
-		for _, card := range sortedCards {
-			newItems = append(newItems, taskListItem{
-				id:          card.ID,
-				title:       card.Name,
-				description: card.List.Name,
-			})
+		m.isFetchingTrelloCards = false
+		m.tasksList.SetItems(cardsToItems(msg.cards))
+		return m, tea.Batch(
+			m.tasksList.NewStatusMessage(styles.StatusMessageStyle("Task moved left to: "+msg.listName)),
+			cache.CacheCards(msg.cards),
+		)
+	case archiveTaskMessage:
+		if msg.err != nil {
+			m.isFetchingTrelloCards = false
+			return m, m.tasksList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error()))
 		}
 
 		m.isFetchingTrelloCards = false
-		m.tasksList.SetItems(newItems)
-		
+		m.tasksList.SetItems(cardsToItems(msg.cards))
 		return m, tea.Batch(
-			m.tasksList.NewStatusMessage(styles.StatusMessageStyle("Task moved left to: "+msg.listName)),
+			m.tasksList.NewStatusMessage(styles.StatusMessageStyle("Task archived successfully")),
 			cache.CacheCards(msg.cards),
 		)
 	}
@@ -378,13 +447,6 @@ func Prepend[T any](slice []T, elems ...T) []T {
 func (m taskScreenModel) View() string {
 	var sb = strings.Builder{}
 
-	if m.isFetchingTrelloCards {
-		sb.WriteString(m.spinner.View())
-		sb.WriteString(" ")
-	} else {
-		sb.WriteString("  ")
-	}
-
 	if m.taskInput.Focused() {
 		sb.WriteString(m.taskInput.View())
 	} else {
@@ -395,7 +457,11 @@ func (m taskScreenModel) View() string {
 	sb.WriteString("\n\n")
 	sb.WriteString(m.tasksList.View())
 
-	return styles.AppStyle.Width(m.width).Height(m.height).Render(sb.String())
+	rendered := styles.AppStyle.Width(m.width).Height(m.height).Render(sb.String())
+	if m.isFetchingTrelloCards {
+		rendered = strings.Replace(rendered, "    current board:", "  "+m.spinner.View()+" current board:", 1)
+	}
+	return rendered
 }
 
 // getListPosition returns the position of a list based on its name
@@ -405,52 +471,69 @@ func getListPosition(listName string, listPositions map[string]int) int {
 	if lowerName == "doing" {
 		return -1 // "doing" list always comes first
 	}
-	
+
 	// For other lists, try to find their position
 	// Since we don't have the list ID here, we'll use a simple approach:
 	// assign positions based on common list names or alphabetical order as fallback
 	commonListOrder := map[string]int{
-		"to do": 0,
-		"todo": 0,
-		"backlog": 1,
+		"to do":       0,
+		"todo":        0,
+		"backlog":     1,
 		"in progress": 2,
-		"in review": 3,
-		"review": 3,
-		"testing": 4,
-		"done": 5,
-		"complete": 5,
-		"completed": 5,
+		"in review":   3,
+		"review":      3,
+		"testing":     4,
+		"done":        5,
+		"complete":    5,
+		"completed":   5,
 	}
-	
+
 	if pos, exists := commonListOrder[lowerName]; exists {
 		return pos
 	}
-	
+
 	// For unknown lists, return a high number to put them at the end
 	return 1000
 }
 
-// sortCardsByList sorts cards so that "doing" list cards appear first, 
+// cardsToItems sorts cards and converts them to list items.
+// Mirror card names should already be resolved before calling this.
+func cardsToItems(cards []*trello.Card) []list.Item {
+	sortedCards := sortCardsByList(cards)
+	items := make([]list.Item, 0, len(sortedCards))
+	for _, card := range sortedCards {
+		items = append(items, taskListItem{
+			id:          card.ID,
+			title:       card.Name,
+			description: card.List.Name,
+			due:         card.Due,
+			dueComplete: card.DueComplete,
+		})
+	}
+	return items
+}
+
+// sortCardsByList sorts cards so that "doing" list cards appear first,
 // then other lists by their board position, with newest cards at the top within each list
 func sortCardsByList(cards []*trello.Card) []*trello.Card {
 	sortedCards := make([]*trello.Card, len(cards))
 	copy(sortedCards, cards)
-	
+
 	sort.SliceStable(sortedCards, func(i, j int) bool {
 		listI := strings.ToLower(sortedCards[i].List.Name)
 		listJ := strings.ToLower(sortedCards[j].List.Name)
-		
+
 		posI := getListPosition(listI, nil)
 		posJ := getListPosition(listJ, nil)
-		
+
 		// Sort by list position first
 		if posI != posJ {
 			return posI < posJ
 		}
-		
+
 		// Within the same list, sort by card position in descending order (newest first)
 		return sortedCards[i].Pos > sortedCards[j].Pos
 	})
-	
+
 	return sortedCards
 }

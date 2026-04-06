@@ -1,10 +1,11 @@
 package root
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/systray"
 	"reflect"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/kelvinluime/fora/internal/systray"
 )
 
 var (
@@ -71,7 +72,12 @@ func (m *RootScreenModel) PopScreen() (tea.Model, tea.Cmd) {
 }
 
 func (m *RootScreenModel) PublishMessage(msg systray.SystrayMsg) {
-	systrayChan <- msg
+	// Non-blocking send — the channel is buffered; drop stale messages if the
+	// consumer falls behind (e.g. on slow SSH / iSH connections).
+	select {
+	case systrayChan <- msg:
+	default:
+	}
 }
 
 func isTimerScreen(model tea.Model) bool {

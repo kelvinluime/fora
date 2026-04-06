@@ -2,6 +2,7 @@ package timer
 
 import (
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -11,14 +12,28 @@ import (
 	"github.com/charmbracelet/bubbles/timer"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/systray"
-	"github.com/kelvinluime/focora/internal/tui"
-	"github.com/kelvinluime/focora/internal/tui/common"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/common"
+	"github.com/kelvinluime/fora/internal/tui/description"
+	"github.com/kelvinluime/fora/styles"
 )
+
+var breakActivities = []string{
+	"Stand up and stretch for a minute",
+	"Look 20 feet away for 20 seconds",
+	"Drink a glass of water",
+	"Take 5 deep breaths",
+	"Do some neck rolls",
+	"Walk around for a minute",
+	"Close your eyes and rest them",
+	"Step outside for fresh air",
+}
 
 type timerScreenModel struct {
 	currentBoardTitle           string
+	currentBoardId              string
 	currentCardId               string
 	currentCardTitle            string
 	completedFocusSessionsToday int
@@ -34,9 +49,13 @@ type timerScreenModel struct {
 	passed                      time.Duration
 	width                       int
 	height                      int
+	lastCheckDate               time.Time
+	breakActivity string
+	chainLength   int
+	weeklyGoal    int
 }
 
-func NewTimerScreen(currentBoardTitle string, currentCardId, currentCardTitle string) timerScreenModel {
+func NewTimerScreen(currentBoardTitle string, currentBoardId string, currentCardId, currentCardTitle string) timerScreenModel {
 	var (
 		fp = progress.New(progress.WithDefaultGradient())
 		bp = progress.New(progress.WithGradient("#56E0A3", "#6FF8EE"))
@@ -48,6 +67,7 @@ func NewTimerScreen(currentBoardTitle string, currentCardId, currentCardTitle st
 	focusDurationMinutes, _ := config.GetFocusTimerDuration()
 	breakDurationMinutes, _ := config.GetBreakTimerDuration()
 	cachedDuration, focused, _ := config.GetCachedTimerState()
+	weeklyGoal, _ := config.GetWeeklyGoal()
 
 	var (
 		focusDuration   = time.Duration(focusDurationMinutes) * time.Minute
@@ -71,11 +91,12 @@ func NewTimerScreen(currentBoardTitle string, currentCardId, currentCardTitle st
 	}
 
 	return timerScreenModel{
-		keymap: common.TimerKeymap(),
+		keymap:            common.TimerKeymap(),
 		help:              help.New(),
 		focusProgress:     fp,
 		breakProgress:     bp,
 		currentBoardTitle: currentBoardTitle,
+		currentBoardId:    currentBoardId,
 		currentCardId:     currentCardId,
 		currentCardTitle:  currentCardTitle,
 		timer:             timer.New(initialDuration),
@@ -84,19 +105,19 @@ func NewTimerScreen(currentBoardTitle string, currentCardId, currentCardTitle st
 		focusDuration:     focusDuration,
 		breakDuration:     breakDuration,
 		passed:            passed,
+		lastCheckDate:     time.Now(),
+		weeklyGoal:        weeklyGoal,
 	}
 }
 
 func (m timerScreenModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{
+	return tea.Batch(
 		tea.WindowSize(),
-		tea.SetWindowTitle("Focora"),
+		tea.SetWindowTitle("Fora"),
 		getCurrentBoardTitle(),
 		getCompletedFocusSessionsToday(),
-		m.timer.Start(),
-	}
-
-	return tea.Batch(cmds...)
+		reloadCachedTimerState(),
+	)
 }
 
 func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -110,43 +131,10 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case systray.QuitMessage:
 			return m, tea.Quit
 		case systray.PauseTimerMessage:
-			// Systray pause/unpause button toggles state like TUI
-			m.timer = timer.New(m.timer.Timeout)
 			if m.paused {
-				m.paused = false
-				// Update systray menu text immediately
-				var title string
-				if m.focused {
-					title = m.currentCardTitle
-				} else {
-					title = "Break"
-				}
-				tui.RootScreen.PublishMessage(systray.SystrayMsg{
-					Data: systray.TickTimerMessage{
-						TimeLeft: durationToMMSS(m.timer.Timeout),
-						Title:    title,
-						Paused:   m.paused,
-					},
-				})
-				return m, m.timer.Start()
-			} else {
-				m.paused = true
-				// Update systray menu text immediately
-				var title string
-				if m.focused {
-					title = m.currentCardTitle
-				} else {
-					title = "Break"
-				}
-				tui.RootScreen.PublishMessage(systray.SystrayMsg{
-					Data: systray.TickTimerMessage{
-						TimeLeft: durationToMMSS(m.timer.Timeout),
-						Title:    title,
-						Paused:   m.paused,
-					},
-				})
-				return m, m.timer.Stop()
+				return resumeTimer(m)
 			}
+			return pauseTimer(m)
 		case systray.ResetTimerMessage:
 			return resetTimer(m)
 		case systray.SkipTimerMessage:
@@ -155,63 +143,34 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch {
 		case key.Matches(msg, m.keymap["back"]):
-			// Cache the current duration before leaving
 			remainingSeconds := int(m.timer.Timeout.Seconds())
 			config.SetCachedTimerState(remainingSeconds, m.focused)
-
 			tui.RootScreen.PublishMessage(systray.SystrayMsg{
 				Data: systray.BackPageMessage{},
 			})
-
 			return tui.RootScreen.PopScreen()
 		case key.Matches(msg, m.keymap["quit"]):
 			remainingSeconds := int(m.timer.Timeout.Seconds())
 			config.SetCachedTimerState(remainingSeconds, m.focused)
 			return m, tea.Quit
-
-		case key.Matches(msg, m.keymap["pauseUnpause"]):
-			// Avoid two asynchronous timers running at the same time thus causing the timer to run twice as fast.
-			m.timer = timer.New(m.timer.Timeout)
-
+		case key.Matches(msg, m.keymap["toggle"]):
 			if m.paused {
-				m.paused = false
-				// Update systray menu text immediately
-				var title string
-				if m.focused {
-					title = m.currentCardTitle
-				} else {
-					title = "Break"
-				}
-				tui.RootScreen.PublishMessage(systray.SystrayMsg{
-					Data: systray.TickTimerMessage{
-						TimeLeft: durationToMMSS(m.timer.Timeout),
-						Title:    title,
-						Paused:   m.paused,
-					},
-				})
-				return m, tea.Batch(m.timer.Start())
-			} else {
-				m.paused = true
-				// Update systray menu text immediately
-				var title string
-				if m.focused {
-					title = m.currentCardTitle
-				} else {
-					title = "Break"
-				}
-				tui.RootScreen.PublishMessage(systray.SystrayMsg{
-					Data: systray.TickTimerMessage{
-						TimeLeft: durationToMMSS(m.timer.Timeout),
-						Title:    title,
-						Paused:   m.paused,
-					},
-				})
-				return m, tea.Batch(m.timer.Stop())
+				return resumeTimer(m)
 			}
+			return pauseTimer(m)
 		case key.Matches(msg, m.keymap["reset"]):
 			return resetTimer(m)
 		case key.Matches(msg, m.keymap["skip"]):
 			return skipToNextCycle(m)
+		case key.Matches(msg, m.keymap["description"]):
+			remainingSeconds := int(m.timer.Timeout.Seconds())
+			config.SetCachedTimerState(remainingSeconds, m.focused)
+			return tui.RootScreen.PushScreen(m, description.NewDescriptionScreenWithTimer(
+				m.currentCardId, m.currentCardTitle,
+				remainingSeconds, m.focused,
+				int(m.focusDuration.Minutes()), int(m.breakDuration.Minutes()),
+				m.currentBoardTitle, m.currentBoardId, m.chainLength,
+			))
 		}
 	case progress.FrameMsg:
 		if m.focused {
@@ -229,6 +188,17 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case getCompletedFocusSessionsTodayMessage:
 		m.completedFocusSessionsToday = msg.count
 		return m, nil
+	case reloadCachedTimerStateMessage:
+		if msg.duration > 0 {
+			m.timer = timer.New(time.Duration(msg.duration) * time.Second)
+			m.focused = msg.focused
+			if msg.focused {
+				m.passed = m.focusDuration - time.Duration(msg.duration)*time.Second
+			} else {
+				m.passed = m.breakDuration - time.Duration(msg.duration)*time.Second
+			}
+		}
+		return m, m.timer.Start()
 	case timer.StartStopMsg:
 		var cmd tea.Cmd
 		m.timer, cmd = m.timer.Update(msg)
@@ -239,16 +209,21 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.passed = 0
 
 		if m.focused {
+			m.chainLength++
+			m.breakActivity = breakActivities[rand.Intn(len(breakActivities))]
+
 			m.timer.Timeout = m.breakDuration
 			cmds = append(cmds, m.breakProgress.SetPercent(0), saveNewFocusSession(
 				m.currentCardId,
 				m.currentCardTitle,
 				m.currentBoardTitle,
+				m.currentBoardId,
 				int(m.focusDuration.Seconds()),
+				m.chainLength,
 			))
 		} else {
-			m.timer.Timeout = m.focusDuration
-			cmds = append(cmds, m.focusProgress.SetPercent(0))
+			m.timer = timer.New(m.focusDuration)
+			cmds = append(cmds, m.focusProgress.SetPercent(0), m.timer.Start())
 		}
 
 		m.focused = !m.focused
@@ -256,11 +231,21 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case saveNewFocusSessionMessage:
 		return m, getCompletedFocusSessionsToday()
 	case timer.TickMsg:
-		if m.paused {
-			return m, nil
+		var cmds []tea.Cmd
+
+		now := time.Now()
+		currentDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		lastDate := time.Date(m.lastCheckDate.Year(), m.lastCheckDate.Month(), m.lastCheckDate.Day(), 0, 0, 0, 0, m.lastCheckDate.Location())
+
+		if !currentDate.Equal(lastDate) {
+			m.lastCheckDate = now
+			cmds = append(cmds, getCompletedFocusSessionsToday())
 		}
 
-		var cmds []tea.Cmd
+		if m.paused {
+			return m, tea.Batch(cmds...)
+		}
+
 		var cmd tea.Cmd
 
 		m.passed += m.timer.Interval
@@ -297,21 +282,76 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func resetTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
-	m.focused = true
-	m.passed = 0
-	m.paused = false
-	m.timer = timer.New(m.focusDuration)
+func pauseTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
+	m.timer = timer.New(m.timer.Timeout)
+	m.paused = true
+
+	var title string
+	if m.focused {
+		title = m.currentCardTitle
+	} else {
+		title = "Break"
+	}
 	tui.RootScreen.PublishMessage(systray.SystrayMsg{
 		Data: systray.TickTimerMessage{
-			TimeLeft: durationToMMSS(m.focusDuration),
-			Title:    m.currentCardTitle,
+			TimeLeft: durationToMMSS(m.timer.Timeout),
+			Title:    title,
+			Paused:   true,
+		},
+	})
+
+	return m, m.timer.Stop()
+}
+
+func resumeTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
+	m.timer = timer.New(m.timer.Timeout)
+	m.paused = false
+
+	var title string
+	if m.focused {
+		title = m.currentCardTitle
+	} else {
+		title = "Break"
+	}
+	tui.RootScreen.PublishMessage(systray.SystrayMsg{
+		Data: systray.TickTimerMessage{
+			TimeLeft: durationToMMSS(m.timer.Timeout),
+			Title:    title,
+			Paused:   false,
+		},
+	})
+
+	return m, m.timer.Start()
+}
+
+func resetTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
+	m.passed = 0
+	m.paused = false
+
+	var duration time.Duration
+	var title string
+	var resetProgressCmd tea.Cmd
+
+	if m.focused {
+		duration = m.focusDuration
+		title = m.currentCardTitle
+		resetProgressCmd = m.focusProgress.SetPercent(0)
+	} else {
+		duration = m.breakDuration
+		title = "Break"
+		resetProgressCmd = m.breakProgress.SetPercent(0)
+	}
+
+	m.timer = timer.New(duration)
+	tui.RootScreen.PublishMessage(systray.SystrayMsg{
+		Data: systray.TickTimerMessage{
+			TimeLeft: durationToMMSS(duration),
+			Title:    title,
 			Paused:   m.paused,
 		},
 	})
 	return m, tea.Batch(
-		m.focusProgress.SetPercent(0),
-		m.breakProgress.SetPercent(0),
+		resetProgressCmd,
 		m.timer.Start(),
 	)
 }
@@ -319,14 +359,28 @@ func resetTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
 func skipToNextCycle(m timerScreenModel) (timerScreenModel, tea.Cmd) {
 	var cmds []tea.Cmd
 
+	if m.focused && m.passed > 0 {
+		// Save the partial focus session so no work is lost.
+		elapsed := int(m.passed.Seconds())
+		cmds = append(cmds, saveNewFocusSession(
+			m.currentCardId,
+			m.currentCardTitle,
+			m.currentBoardTitle,
+			m.currentBoardId,
+			elapsed,
+			0, // chain broken — don't count this toward flow
+		))
+	}
+
 	m.passed = 0
 
 	if m.focused {
-		// Switching from focus to break - don't save focus session when skipping
+		// Skipping a focus session breaks the chain.
+		m.chainLength = 0
 		m.timer = timer.New(m.breakDuration)
 		cmds = append(cmds, m.breakProgress.SetPercent(0))
 	} else {
-		// Switching from break to focus
+		// Skipping the break to stay in flow — chain persists (deep engagement signal).
 		m.timer = timer.New(m.focusDuration)
 		cmds = append(cmds, m.focusProgress.SetPercent(0))
 	}
@@ -349,10 +403,6 @@ func (m timerScreenModel) View() string {
 	sb.WriteString("current board: ")
 	sb.WriteString(activeForegroundBold.Render(m.currentBoardTitle))
 	sb.WriteString("\n\n")
-	sb.WriteString("🌱 pomodoros today: ")
-	sb.WriteString(activeForegroundBold.Render(fmt.Sprintf("%d", m.completedFocusSessionsToday)))
-	sb.WriteString(" / 4")
-	sb.WriteString("\n\n")
 	sb.WriteString("🚀 card: ")
 	sb.WriteString(activeForegroundBold.Render(m.currentCardTitle))
 	sb.WriteString("\n\n")
@@ -368,19 +418,41 @@ func (m timerScreenModel) View() string {
 	sb.WriteString(durationToMMSS(m.timer.Timeout))
 
 	if m.paused {
-		sb.WriteString(" (paused)")
+		sb.WriteString(" ")
+		sb.WriteString(styles.WarningStyle.Render("(paused)"))
 	} else if !m.focused {
 		sb.WriteString(" (break)")
 	}
 
+	sb.WriteString("\n")
+
+	if m.focused {
+		if m.chainLength >= 3 {
+			sb.WriteString("  ")
+			sb.WriteString(styles.SuccessStyle.Render(fmt.Sprintf("🔥 %d sessions in a row", m.chainLength)))
+			sb.WriteString("\n")
+		}
+	} else {
+		if m.breakActivity != "" {
+			sb.WriteString("  ")
+			sb.WriteString(styles.SubtleStyle.Render("try: "))
+			sb.WriteString(m.breakActivity)
+			sb.WriteString("\n")
+		}
+	}
+
+	// Session count with goal derived from weekly target
+	dailyGoal := m.weeklyGoal / 5
+	if dailyGoal < 1 {
+		dailyGoal = 4
+	}
+	sb.WriteString("\n")
+	sb.WriteString(styles.SubtleStyle.Render(fmt.Sprintf("🌱 %d sessions today  ·  daily goal: %d", m.completedFocusSessionsToday, dailyGoal)))
+	sb.WriteString("\n")
+
 	mainContent := sb.String()
-	help := m.help.ShortHelpView(common.ExtractKeyBindings(m.keymap, []string{
-		"pauseUnpause",
-		"reset", 
-		"skip",
-		"back",
-		"quit",
-	}))
+	helpKeys := []string{"toggle", "skip", "reset", "description", "back", "quit"}
+	help := m.help.ShortHelpView(common.ExtractKeyBindings(m.keymap, helpKeys))
 
 	mainLines := strings.Count(mainContent, "\n") + 1
 	helpLines := strings.Count(help, "\n") + 1

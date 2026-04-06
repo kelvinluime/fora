@@ -3,10 +3,14 @@ package trello
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/adlio/trello"
-	"github.com/kelvinluime/focora/internal/config"
+	"github.com/kelvinluime/fora/internal/config"
 )
 
 type Board = trello.Board
@@ -33,7 +37,7 @@ func getTrelloClient() (*trello.Client, error) {
 	trelloApiKey, getTrelloApiKeyErr := config.GetTrelloApiKey()
 	trelloApiToken, getTrelloApiTokenErr := config.GetTrelloApiToken()
 	if getTrelloApiKeyErr != nil || getTrelloApiTokenErr != nil {
-		return nil, fmt.Errorf("please provide trello_api_key and trello_api_token in ~/.focora/credential")
+		return nil, fmt.Errorf("please provide trello_api_key and trello_api_token in ~/.fora/credential")
 	}
 
 	return trello.NewClient(trelloApiKey, trelloApiToken), nil
@@ -197,6 +201,100 @@ func MoveCardToList(cardID, targetListID, pos string) error {
 	}
 	if err := card.Update(trello.Arguments{"idList": targetListID, "pos": pos}); err != nil {
 		return fmt.Errorf("move card: %w", err)
+	}
+	return nil
+}
+
+type DescriptionAction struct {
+	ID   string    `json:"id"`
+	Date time.Time `json:"date"`
+	Data struct {
+		Old  struct {
+			Desc string `json:"desc"`
+		} `json:"old"`
+		Card struct {
+			Desc string `json:"desc"`
+		} `json:"card"`
+	} `json:"data"`
+	MemberCreator struct {
+		FullName string `json:"fullName"`
+	} `json:"memberCreator"`
+}
+
+// UpdateCardDescription sends the description as a form-encoded request body
+// instead of a URL query parameter, avoiding URL length limits for long descriptions.
+func UpdateCardDescription(cardID, desc string) error {
+	trelloApiKey, err := config.GetTrelloApiKey()
+	if err != nil {
+		return fmt.Errorf("get api key: %w", err)
+	}
+	trelloApiToken, err := config.GetTrelloApiToken()
+	if err != nil {
+		return fmt.Errorf("get api token: %w", err)
+	}
+
+	apiURL := fmt.Sprintf("https://api.trello.com/1/cards/%s", cardID)
+
+	form := url.Values{}
+	form.Set("desc", desc)
+	form.Set("key", trelloApiKey)
+	form.Set("token", trelloApiToken)
+
+	req, err := http.NewRequest("PUT", apiURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("update card: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read response body: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("trello API error %d: %s", resp.StatusCode, truncate(string(body), 100))
+	}
+
+	return nil
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "…"
+}
+
+func GetDescriptionHistory(cardID string) ([]DescriptionAction, error) {
+	cl, err := getTrelloClient()
+	if err != nil {
+		return nil, err
+	}
+	path := fmt.Sprintf("cards/%s/actions", cardID)
+	var actions []DescriptionAction
+	err = cl.Get(path, Arguments{"filter": "updateCard:desc"}, &actions)
+	if err != nil {
+		return nil, fmt.Errorf("get description history: %w", err)
+	}
+	return actions, nil
+}
+
+func ArchiveCard(cardID string) error {
+	cl, err := getTrelloClient()
+	if err != nil {
+		return err
+	}
+	card, err := cl.GetCard(cardID, trello.Arguments{})
+	if err != nil {
+		return fmt.Errorf("get card: %w", err)
+	}
+	if err := card.Update(trello.Arguments{"closed": "true"}); err != nil {
+		return fmt.Errorf("archive card: %w", err)
 	}
 	return nil
 }

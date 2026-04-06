@@ -1,0 +1,36 @@
+# Git
+.git
+.gitignore
+
+# IDE
+.idea
+.vscode
+.claude
+
+# Build artifacts
+fora
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test files
+*_test.go
+
+# Documentation
+*.md
+LICENSE.md
+README.md
+
+# Media files
+*.gif
+*.tape
+*.png
+*.jpg
+
+# Go modules cache (will be downloaded fresh)
+pkg/mod
+
+# OS
+.DS_Store
+Thumbs.db

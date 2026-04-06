@@ -1,6 +1,6 @@
 version: 2
 
-project_name: focora
+project_name: fora
 
 builds:
   - env:

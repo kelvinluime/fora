@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/api/trello"
 )
 
 type ViewDescriptionMessage struct {
@@ -34,14 +36,43 @@ func ViewDescription(cardID string) tea.Cmd {
 	}
 }
 
+type DescriptionHistoryEntry struct {
+	ID         string
+	Date       time.Time
+	OldDesc    string
+	NewDesc    string
+	AuthorName string
+}
+
+type FetchDescriptionHistoryMessage struct {
+	CardID  string
+	Entries []DescriptionHistoryEntry
+	Err     error
+}
+
+func FetchDescriptionHistory(cardID string) tea.Cmd {
+	return func() tea.Msg {
+		actions, err := trello.GetDescriptionHistory(cardID)
+		if err != nil {
+			return FetchDescriptionHistoryMessage{CardID: cardID, Err: err}
+		}
+		var entries []DescriptionHistoryEntry
+		for _, a := range actions {
+			entries = append(entries, DescriptionHistoryEntry{
+				ID:         a.ID,
+				Date:       a.Date,
+				OldDesc:    a.Data.Old.Desc,
+				NewDesc:    a.Data.Card.Desc,
+				AuthorName: a.MemberCreator.FullName,
+			})
+		}
+		return FetchDescriptionHistoryMessage{CardID: cardID, Entries: entries}
+	}
+}
+
 func UpdateDescription(cardID, newDescription string) tea.Cmd {
 	return func() tea.Msg {
-		card, err := trello.GetCard(cardID)
-		if err != nil {
-			return UpdateDescriptionMessage{cardID, "", err}
-		}
-
-		err = card.Update(trello.Arguments{"desc": newDescription})
+		err := trello.UpdateCardDescription(cardID, newDescription)
 		if err != nil {
 			return UpdateDescriptionMessage{cardID, "", err}
 		}

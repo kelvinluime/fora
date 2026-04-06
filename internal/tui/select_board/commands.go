@@ -1,12 +1,10 @@
 package select_board
 
 import (
-	"fmt"
-
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/db"
 )
 
 type fetchTrelloBoardsMessage struct {
@@ -32,8 +30,7 @@ type insertCurrentBoardIdToConfigTableMessage struct {
 
 func insertCurrentBoardIdToConfigTable(id string, title string) tea.Cmd {
 	return func() tea.Msg {
-		query := fmt.Sprintf("INSERT INTO config (key, value) VALUES ('current_board_id', '%s')", id)
-		_, err := db.ExecuteQuery(query)
+		_, err := db.ExecuteQuery("INSERT INTO config (key, value) VALUES ('current_board_id', ?)", id)
 		if err != nil {
 			return insertCurrentBoardIdToConfigTableMessage{"", err}
 		}

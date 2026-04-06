@@ -44,6 +44,16 @@ type chooseMenuItemMessage struct {
 
 func newItemDelegate(keys *delegateKeyMap) list.DefaultDelegate {
 	d := list.NewDefaultDelegate()
+	d.SetHeight(2)
+	d.SetSpacing(1)
+
+	// Remove default 2-char left padding so list items align with AppStyle padding
+	d.Styles.NormalTitle = d.Styles.NormalTitle.PaddingLeft(0)
+	d.Styles.NormalDesc = d.Styles.NormalDesc.PaddingLeft(0)
+	d.Styles.SelectedTitle = d.Styles.SelectedTitle.PaddingLeft(0).BorderLeft(false)
+	d.Styles.SelectedDesc = d.Styles.SelectedDesc.PaddingLeft(0).BorderLeft(false)
+	d.Styles.DimmedTitle = d.Styles.DimmedTitle.PaddingLeft(0)
+	d.Styles.DimmedDesc = d.Styles.DimmedDesc.PaddingLeft(0)
 
 	d.UpdateFunc = func(msg tea.Msg, m *list.Model) tea.Cmd {
 		if item, ok := m.SelectedItem().(mainMenuListItem); ok {

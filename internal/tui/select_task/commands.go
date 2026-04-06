@@ -3,12 +3,54 @@ package select_task
 import (
 	"errors"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/api/trello"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/api/trello"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/db"
 )
+
+// resolveMirrorNames resolves mirror card names in-place using the card index.
+// For same-board mirrors, resolves from the in-memory index.
+// For cross-board mirrors, falls back to the previously cached name to avoid
+// overwriting a resolved name with a URL.
+func resolveMirrorNames(cards []*trello.Card) {
+	index := buildCardIndex(cards)
+	for _, card := range cards {
+		if cardID, isTrelloURL := extractTrelloCardID(card.Name); isTrelloURL {
+			if resolved, ok := index[cardID]; ok && resolved.Name != card.Name {
+				card.Name = resolved.Name
+				card.Due = resolved.Due
+				card.DueComplete = resolved.DueComplete
+			} else {
+				// Cross-board mirror: fall back to cached name if available
+				cachedName := queryCachedCardName(card.ID)
+				if cachedName != "" {
+					if _, isURL := extractTrelloCardID(cachedName); !isURL {
+						card.Name = cachedName
+					}
+				}
+			}
+		}
+	}
+}
+
+// queryCachedCardName looks up a single card's cached name by ID.
+func queryCachedCardName(cardID string) string {
+	rows, err := db.Query("SELECT name FROM cards_cache WHERE id = ? LIMIT 1", cardID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil {
+			return name
+		}
+	}
+	return ""
+}
 
 type fetchTrelloCardsMessage struct {
 	cards []*trello.Card
@@ -27,12 +69,14 @@ func fetchTrelloCards() tea.Cmd {
 			return fetchTrelloCardsMessage{nil, err}
 		}
 
+		resolveMirrorNames(cards)
 		return fetchTrelloCardsMessage{cards, nil}
 	}
 }
 
 type getCurrentBoardTitleMessage struct {
 	title string
+	id    string
 	err   error
 }
 
@@ -40,19 +84,19 @@ func getCurrentBoardTitle() tea.Cmd {
 	return func() tea.Msg {
 		currentBoardId, err := config.GetCurrentBoardId()
 		if err != nil {
-			return getCurrentBoardTitleMessage{"", err}
+			return getCurrentBoardTitleMessage{"", "", err}
 		}
 
 		if currentBoardId == "" {
-			return getCurrentBoardTitleMessage{"", nil}
+			return getCurrentBoardTitleMessage{"", "", nil}
 		}
 
 		board, err := trello.GetBoard(currentBoardId)
 		if err != nil {
-			return getCurrentBoardTitleMessage{"", err}
+			return getCurrentBoardTitleMessage{"", "", err}
 		}
 
-		return getCurrentBoardTitleMessage{board.Name, nil}
+		return getCurrentBoardTitleMessage{board.Name, board.ID, nil}
 	}
 }
 
@@ -68,26 +112,34 @@ func queryCachedCards() tea.Cmd {
 			return queryCachedCardsMessage{nil, getCurrentBoardErr}
 		}
 
-		query := "SELECT id, name, list_name, pos FROM cards_cache WHERE board_id = ?"
+		query := "SELECT id, name, list_name, pos, due, due_complete FROM cards_cache WHERE board_id = ?"
 		rows, err := db.Query(query, currentBoardId)
 
 		if err != nil {
 			return queryCachedCardsMessage{nil, err}
 		}
+		defer rows.Close()
 
 		cards := []*trello.Card{}
 		for rows.Next() {
 			var card trello.Card
 			var pos *float64
+			var due *time.Time
+			var dueComplete *int
 			card.List = &trello.List{}
-			err := rows.Scan(&card.ID, &card.Name, &card.List.Name, &pos)
+			err := rows.Scan(&card.ID, &card.Name, &card.List.Name, &pos, &due, &dueComplete)
 			if err != nil {
 				return queryCachedCardsMessage{nil, err}
 			}
 
-			// Set pos field (handle NULL values from older cache entries)
 			if pos != nil {
 				card.Pos = *pos
+			}
+			if due != nil {
+				card.Due = due
+			}
+			if dueComplete != nil && *dueComplete == 1 {
+				card.DueComplete = true
 			}
 
 			cards = append(cards, &card)
@@ -202,6 +254,7 @@ func moveTaskRight(cardID string) tea.Cmd {
 			return moveTaskRightMessage{err, "", nil}
 		}
 
+		resolveMirrorNames(cards)
 		return moveTaskRightMessage{nil, nextList.Name, cards}
 	}
 }
@@ -263,6 +316,35 @@ func moveTaskLeft(cardID string) tea.Cmd {
 			return moveTaskLeftMessage{err, "", nil}
 		}
 
+		resolveMirrorNames(cards)
 		return moveTaskLeftMessage{nil, prevList.Name, cards}
+	}
+}
+
+type archiveTaskMessage struct {
+	err   error
+	cards []*trello.Card
+}
+
+func archiveTask(cardID string) tea.Cmd {
+	return func() tea.Msg {
+		currentBoardId, err := config.GetCurrentBoardId()
+		if err != nil {
+			return archiveTaskMessage{err, nil}
+		}
+
+		err = trello.ArchiveCard(cardID)
+		if err != nil {
+			return archiveTaskMessage{err, nil}
+		}
+
+		// Fetch updated cards after archiving
+		cards, err := trello.GetCards(currentBoardId)
+		if err != nil {
+			return archiveTaskMessage{err, nil}
+		}
+
+		resolveMirrorNames(cards)
+		return archiveTaskMessage{nil, cards}
 	}
 }

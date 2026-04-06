@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"github.com/kelvinluime/focora/internal/tui/root"
+	"github.com/kelvinluime/fora/internal/tui/root"
 )
 
 var (

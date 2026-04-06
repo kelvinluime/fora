@@ -1,6 +1,9 @@
 package main_menu
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -24,3 +27,31 @@ var (
 	separator             = secondaryForeground.Render(" • ")
 	listStyle             = lipgloss.NewStyle().Margin(6, 2, 0, 2)
 )
+
+func renderWeeklyProgress(completed, goal int) string {
+	if goal <= 0 {
+		goal = 20
+	}
+	const barWidth = 20
+	filled := completed * barWidth / goal
+	if filled > barWidth {
+		filled = barWidth
+	}
+
+	pct := completed * 100 / goal
+
+	var filledStyle lipgloss.Style
+	switch {
+	case completed >= goal:
+		filledStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
+	case pct < 50:
+		filledStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	default:
+		filledStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	}
+
+	filledStr := filledStyle.Render(strings.Repeat("█", filled))
+	emptyStr := lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Render(strings.Repeat("░", barWidth-filled))
+
+	return fmt.Sprintf("weekly goal: [%s%s] %d/%d (%d%%)", filledStr, emptyStr, completed, goal, pct)
+}

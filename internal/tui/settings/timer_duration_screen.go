@@ -7,9 +7,9 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/config"
-	"github.com/kelvinluime/focora/internal/tui"
-	"github.com/kelvinluime/focora/styles"
+	"github.com/kelvinluime/fora/internal/config"
+	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/styles"
 )
 
 // TimerType represents the type of timer being configured
@@ -18,6 +18,7 @@ type TimerType int
 const (
 	FocusTimer TimerType = iota
 	BreakTimer
+	WeeklyGoal
 )
 
 // TimerConfig holds configuration for different timer types
@@ -74,6 +75,18 @@ func NewBreakTimerDurationScreen() timerDurationScreenModel {
 	})
 }
 
+// NewWeeklyGoalScreen creates a weekly focus goal screen
+func NewWeeklyGoalScreen() timerDurationScreenModel {
+	return NewTimerDurationScreen(TimerConfig{
+		Type:        WeeklyGoal,
+		Title:       "Set weekly focus goal",
+		Placeholder: "Enter sessions per week (default: 20)",
+		MinValue:    1,
+		MaxValue:    50,
+		SetFunc:     config.SetWeeklyGoal,
+	})
+}
+
 func (m timerDurationScreenModel) Init() tea.Cmd {
 	return textinput.Blink
 }
@@ -92,8 +105,11 @@ func (m timerDurationScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 			if duration < m.config.MinValue || duration > m.config.MaxValue {
-				m.err = fmt.Errorf("duration must be between %d and %d minutes", 
-					m.config.MinValue, m.config.MaxValue)
+				unit := "minutes"
+				if m.config.Type == WeeklyGoal {
+					unit = "sessions"
+				}
+				m.err = fmt.Errorf("must be between %d and %d %s", m.config.MinValue, m.config.MaxValue, unit)
 				return m, nil
 			}
 
@@ -126,7 +142,7 @@ func (m timerDurationScreenModel) View() string {
 		sb.WriteString("\n\n")
 	}
 
-	sb.WriteString("(esc to quit, enter to save)")
+	sb.WriteString(styles.SubtleStyle.Render("esc to cancel  ·  enter to save"))
 
 	return styles.AppStyle.Render(sb.String())
 }

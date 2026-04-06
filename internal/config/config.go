@@ -3,14 +3,15 @@ package config
 import (
 	"database/sql"
 	"os"
+	"path/filepath"
 	"strconv"
 
-	"github.com/kelvinluime/focora/internal/db"
+	"github.com/kelvinluime/fora/internal/db"
 	"github.com/spf13/viper"
 )
 
 const (
-	appFolder      = ".focora"
+	appFolder      = ".fora"
 	configFileName = "credential"
 	configType     = "ini"
 	configPath     = "$HOME"
@@ -39,10 +40,16 @@ func GetCurrentBoardId() (string, error) {
 	if queryErr != nil {
 		return "", queryErr
 	}
+	defer rows.Close()
 
 	var id string
 	for rows.Next() {
-		rows.Scan(&id)
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
 
 	return id, nil
@@ -54,34 +61,35 @@ func CreateConfigFileIfNotExist() error {
 		return userHomeDirErr
 	}
 
-	appDir := homeDir + "/" + appFolder
+	appDir := filepath.Join(homeDir, appFolder)
 	if _, isNotExistErr := os.Stat(appDir); os.IsNotExist(isNotExistErr) {
-		err := os.Mkdir(appDir, os.ModePerm)
-		if err != nil {
-			return isNotExistErr
+		if err := os.Mkdir(appDir, 0700); err != nil {
+			return err
 		}
 	}
 
-	if _, isNotExistErr := os.Stat(appDir + "/" + configFileName); !os.IsNotExist(isNotExistErr) {
+	configPath := filepath.Join(appDir, configFileName)
+	if _, isNotExistErr := os.Stat(configPath); !os.IsNotExist(isNotExistErr) {
 		return nil
 	}
 
-	_, createErr := os.Create(appDir + "/" + configFileName)
+	file, createErr := os.OpenFile(configPath, os.O_CREATE|os.O_WRONLY, 0600)
 	if createErr != nil {
 		return createErr
 	}
+	defer file.Close()
 
 	// Write placeholder content to the file
-	file, openErr := os.OpenFile(appDir+"/"+configFileName, os.O_APPEND|os.O_WRONLY, os.ModeAppend)
-	if openErr != nil {
-		return openErr
+	lines := []string{
+		"[default]\n",
+		"trello_api_key=PUT_YOUR_TRELLO_API_KEY_HERE\n",
+		"trello_api_token=PUT_YOUR_TRELLO_API_TOKEN_HERE\n",
 	}
-
-	file.WriteString("[default]\n")
-	file.WriteString("trello_api_key=PUT_YOUR_TRELLO_API_KEY_HERE\n")
-	file.WriteString("trello_api_token=PUT_YOUR_TRELLO_API_TOKEN_HERE\n")
-
-	defer file.Close()
+	for _, line := range lines {
+		if _, err := file.WriteString(line); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -91,10 +99,16 @@ func GetFocusTimerDuration() (int, error) {
 	if queryErr != nil {
 		return 25, queryErr
 	}
+	defer rows.Close()
 
 	var duration string
 	for rows.Next() {
-		rows.Scan(&duration)
+		if err := rows.Scan(&duration); err != nil {
+			return 25, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 25, err
 	}
 
 	if duration == "" {
@@ -120,10 +134,16 @@ func GetBreakTimerDuration() (int, error) {
 	if queryErr != nil {
 		return 5, queryErr
 	}
+	defer rows.Close()
 
 	var duration string
 	for rows.Next() {
-		rows.Scan(&duration)
+		if err := rows.Scan(&duration); err != nil {
+			return 5, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 5, err
 	}
 
 	if duration == "" {
@@ -144,6 +164,41 @@ func SetBreakTimerDuration(duration int) error {
 	return err
 }
 
+func GetWeeklyGoal() (int, error) {
+	rows, queryErr := queryConfig("weekly_goal")
+	if queryErr != nil {
+		return 20, queryErr
+	}
+	defer rows.Close()
+
+	var goal string
+	for rows.Next() {
+		if err := rows.Scan(&goal); err != nil {
+			return 20, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 20, err
+	}
+
+	if goal == "" {
+		return 20, nil
+	}
+
+	goalInt, err := strconv.Atoi(goal)
+	if err != nil {
+		return 20, nil
+	}
+
+	return goalInt, nil
+}
+
+func SetWeeklyGoal(goal int) error {
+	query := "INSERT OR REPLACE INTO config (key, value) VALUES ('weekly_goal', ?)"
+	_, err := db.ExecuteQuery(query, strconv.Itoa(goal))
+	return err
+}
+
 func GetCachedTimerState() (int, bool, error) {
 	durationRows, queryDurationErr := queryConfig("cached_timer_duration")
 	if queryDurationErr != nil {
@@ -152,8 +207,16 @@ func GetCachedTimerState() (int, bool, error) {
 
 	var duration string
 	for durationRows.Next() {
-		durationRows.Scan(&duration)
+		if err := durationRows.Scan(&duration); err != nil {
+			durationRows.Close()
+			return 0, true, err
+		}
 	}
+	if err := durationRows.Err(); err != nil {
+		durationRows.Close()
+		return 0, true, err
+	}
+	durationRows.Close()
 
 	if duration == "" {
 		return 0, true, nil // Default to 0 if not set
@@ -168,19 +231,46 @@ func GetCachedTimerState() (int, bool, error) {
 	if queryFocusedErr != nil {
 		return durationInt, true, nil // Default to 0 if not set
 	}
+	defer focusedRows.Close()
 
 	var focused bool
 	for focusedRows.Next() {
 		var focusedStr string
-		focusedRows.Scan(&focusedStr)
-		if focusedStr == "true" {
-			focused = true
-		} else {
-			focused = false
+		if err := focusedRows.Scan(&focusedStr); err != nil {
+			return durationInt, true, err
 		}
+		focused = focusedStr == "true"
+	}
+	if err := focusedRows.Err(); err != nil {
+		return durationInt, true, err
 	}
 
 	return durationInt, focused, nil
+}
+
+func GetMondayCommitmentWeek() (string, error) {
+	rows, queryErr := queryConfig("monday_commitment_week")
+	if queryErr != nil {
+		return "", queryErr
+	}
+	defer rows.Close()
+
+	var week string
+	if rows.Next() {
+		if err := rows.Scan(&week); err != nil {
+			return "", err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return week, nil
+}
+
+func SetMondayCommitmentWeek(week string) error {
+	query := "INSERT OR REPLACE INTO config (key, value) VALUES ('monday_commitment_week', ?)"
+	_, err := db.ExecuteQuery(query, week)
+	return err
 }
 
 func SetCachedTimerState(duration int, focused bool) error {
@@ -194,8 +284,14 @@ func SetCachedTimerState(duration int, focused bool) error {
 		return txErr
 	}
 
-	tx.Exec("INSERT OR REPLACE INTO config (key, value) VALUES ('cached_timer_focused', ?)", strconv.FormatBool(focused))
-	tx.Exec("INSERT OR REPLACE INTO config (key, value) VALUES ('cached_timer_duration', ?)", strconv.Itoa(duration))
+	if _, err := tx.Exec("INSERT OR REPLACE INTO config (key, value) VALUES ('cached_timer_focused', ?)", strconv.FormatBool(focused)); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO config (key, value) VALUES ('cached_timer_duration', ?)", strconv.Itoa(duration)); err != nil {
+		tx.Rollback()
+		return err
+	}
 
 	err := tx.Commit()
 	if err != nil {

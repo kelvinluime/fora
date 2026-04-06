@@ -5,7 +5,7 @@ import (
 	"strings"
 	
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/styles"
+	"github.com/kelvinluime/fora/styles"
 )
 
 // ErrorHandler provides common error handling functionality

@@ -14,6 +14,12 @@ var (
 			Render(msg)
 	}
 
+	StatusMessageStyle = func(msg string) string {
+		return lipgloss.NewStyle().
+			Foreground(lipgloss.Color("green")).
+			Render(msg)
+	}
+
 	SuccessStatusMessageStyle = lipgloss.NewStyle().
 					Foreground(lipgloss.Color("#00FF00"))
 
@@ -23,6 +29,15 @@ var (
 
 	ErrorStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("red"))
+
+	SuccessStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("green"))
+
+	WarningStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("yellow"))
+
+	SubtleStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("240"))
 
 	TitleStyle = lipgloss.NewStyle().
 			Bold(true).

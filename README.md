@@ -1,56 +1,61 @@
-<p align="center">
-      <img src="https://vhs.charm.sh/vhs-b2Nv9E37uREedL9CyMl2K.gif" alt="Made with VHS">
-      <a href="https://vhs.charm.sh">
-      <img src="https://stuff.charm.sh/vhs/badge.svg">
-      </a>
-      <br>
-      <h1 align="center">Focora</h1>
-      <p align="center">A Trello‑powered Pomodoro timer for your terminal.</p>
-</p>
+<h1 align="center">Fora</h1>
+<p align="center">A Trello‑powered Pomodoro timer for your terminal.</p>
 
 ---
 
-**Focora** is a terminal-based Pomodoro timer that integrates with Trello to help you stay focused and track your productivity. Built with Go, it combines the power of the Pomodoro Technique with seamless task management from your Trello boards.
+**Fora** is a terminal-based Pomodoro timer that integrates with Trello to help you stay focused and track your productivity. Built with Go, it combines the power of the Pomodoro Technique with seamless task management from your Trello boards.
 
-## ✨ Features
+## Features
 
-- 🔗 **Trello Integration** - Connect directly to your Trello boards and cards
-- ⏱️ **Customizable Timers** - Set your own focus and break durations
-- 📊 **Progress Tracking** - Visual progress bars and session counters
-- 💾 **Session History** - Local SQLite database stores all completed sessions
-- 🎯 **System Tray Support** - Quick controls without switching windows
-- ⌨️ **Keyboard Controls** - Navigate entirely with keyboard shortcuts
-- 🎨 **Beautiful TUI** - Clean, responsive terminal interface
+- **Trello Integration** — Connect directly to your Trello boards and cards
+- **Customizable Timers** — Set your own focus and break durations
+- **Description Editor** — Edit Trello card descriptions in a built-in vim-like editor
+- **Version History** — Browse and revert to any previous version of a card description
+- **Activity Heatmap** — GitHub-style heatmap with streaks, stats, and weekly digest
+- **Session Tracking** — Local SQLite database stores all completed sessions
+- **Weekly Goals** — Set and track a weekly focus session target
+- **Monday Commitment** — Weekly commitment prompt with smart prefill based on past performance
+- **Task Management** — Add, archive, and move cards between columns without leaving the app
+- **System Tray** — Quick controls (pause, skip, reset) without switching windows
+- **Keyboard-driven** — Navigate entirely with keyboard shortcuts
 
-## 📦 Installation
+## Installation
 
 ### Build from Source
 
 ```bash
-git clone https://github.com/kelvinluime/focora.git
-cd focora
-go build -o focora
+git clone https://github.com/kelvinluime/fora.git
+cd fora
+go build -o fora
 ```
 
-## 🚀 Quick Start
+### Docker
+
+Run Fora in headless mode (no system tray, all TUI features available):
+
+```bash
+make docker
+```
+
+Individual commands:
+- `make docker-build` — Build the image only
+- `make docker-run` — Run the container only
+
+## Quick Start
 
 ### 1. Get Trello API Credentials
 
-Before using Focora, you need Trello API credentials:
-
 1. Go to [Trello Developer Portal](https://trello.com/app-key)
 2. Copy your **API Key**
-3. Click "Token" to generate a **Token** (make sure to authorize the application)
+3. Click **Token** to generate a token (authorize the application)
 
 ### 2. Create Configuration File
 
-Create the configuration directory and file:
-
 ```bash
-mkdir -p ~/.focora
+mkdir -p ~/.fora
 ```
 
-Create `~/.focora/credential` with your Trello credentials:
+Create `~/.fora/credential`:
 
 ```ini
 [default]
@@ -58,80 +63,162 @@ trello_api_key=YOUR_API_KEY_HERE
 trello_api_token=YOUR_TOKEN_HERE
 ```
 
-### 3. Run Focora
+Alternatively, set environment variables:
 
 ```bash
-./focora
+export TRELLO_API_KEY=your_key
+export TRELLO_API_TOKEN=your_token
 ```
 
-That's it! Focora will automatically:
-- Create the local database
-- Load your Trello boards
-- Guide you through selecting a board and task
+### 3. Run Fora
 
-## 🎮 How to Use
+```bash
+./fora
+```
 
-### Navigation
+Fora will create the local database, load your Trello boards, and guide you through selecting a board and task.
 
-- **Arrow keys** or **j/k** - Navigate menus
-- **Enter** - Select item
-- **Esc** or **b** - Go back
-- **q** or **Ctrl+C** - Quit
-
-### Main Workflow
-
-1. **Select Board** - Choose from your Trello boards
-2. **Pick a Task** - Select a card to focus on
-3. **Start Timer** - Begin your Pomodoro session
-4. **Work & Rest** - Follow the focus/break cycle
-
-### Timer Controls
+## Navigation
 
 | Key | Action |
 |-----|--------|
-| `p` | Pause/unpause timer |
-| `r` | Reset timer to focus mode |
+| `↑` / `k` | Move up |
+| `↓` / `j` | Move down |
+| `Enter` | Select |
+| `Esc` / `b` | Go back |
+| `q` / `Ctrl+C` | Quit |
+
+## Task Selection
+
+| Key | Action |
+|-----|--------|
+| `Enter` | View description / start timer |
+| `n` | Add a new card |
+| `c` | Archive selected card |
+| `,` | Move card to the previous column |
+| `.` | Move card to the next column |
+
+Cards show due dates with color coding. Overdue cards are highlighted.
+
+## Timer
+
+| Key | Action |
+|-----|--------|
+| `p` | Pause / resume |
+| `r` | Reset to focus mode |
 | `s` | Skip to next cycle (focus ↔ break) |
 | `b` | Back to task selection |
-| `q` | Quit application |
+| `q` | Quit |
 
-### Settings
+The timer displays:
+- Current mode (focus or break)
+- Time remaining
+- Sessions completed today vs. daily goal
+- Session chain counter (shown with 🔥 after 3+ consecutive sessions)
 
-Access settings from the main menu to configure:
+During breaks, Fora suggests a random activity (stretching, hydration, eye rest, etc.).
 
-- **Focus Duration** - Default: 25 minutes
-- **Break Duration** - Default: 5 minutes
+## Description Editor
 
-Settings are automatically saved and persist between sessions.
+Press `Enter` on any task to open its Trello card description in a vim-style editor. The timer keeps running in the background.
 
-## 📊 Session Tracking
+### Modes
 
-Focora automatically tracks your productivity:
+| Mode | How to enter |
+|------|-------------|
+| Normal | Default / `Esc` |
+| Insert | `i`, `a`, `I`, `A`, `o`, `O` |
+| Search | `/` |
+| Command | `:` |
 
-- **Daily Goal** - Shows progress toward 4 focus sessions per day
-- **Session History** - All completed sessions saved locally
-- **Task Association** - Each session linked to specific Trello card
+### Normal Mode
 
-### Data Storage
+| Key | Action |
+|-----|--------|
+| `h` / `j` / `k` / `l` | Move cursor |
+| `w` / `e` | Word forward |
+| `0` / `$` | Line start / end |
+| `gg` / `G` | File start / end |
+| `x` | Delete character |
+| `dd` | Delete line |
+| `u` | Undo |
+| `n` / `N` | Next / previous search match |
+| `v` | Open version history |
+| `:help` | Show full help |
 
-All data is stored locally in `~/.focora/`:
-- `credential` - Your Trello API credentials
-- `focora.db` - SQLite database with session history and settings
+Numeric prefixes work (e.g. `5j` moves down 5 lines).
 
-## 🎯 Pomodoro Best Practices
+### Command Mode
 
-Focora is designed around the traditional Pomodoro Technique:
+| Command | Action |
+|---------|--------|
+| `:w` | Save |
+| `:wq` | Save and close |
+| `:q` | Close (prompts if unsaved) |
+| `:q!` | Close without saving |
 
-1. **Choose a task** from your Trello board
-2. **Focus for 25 minutes** without interruption
-3. **Take a 5-minute break** to recharge
-4. **Repeat the cycle** 4 times for optimal productivity
+Changes are auto-saved when leaving insert mode.
 
-## 📄 License
+## Version History
 
-This project is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
+Press `v` in the description editor to browse all previous versions of a card description.
 
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Navigate versions |
+| `Tab` | Toggle focus between list and preview |
+| `Enter` | Revert to selected version |
+| `b` / `Esc` | Back to editor |
 
----
+## Activity Screen
 
-**Happy focusing! 🎯**
+Access from the main menu. Shows your focus history over the past year.
+
+- **Heatmap** — GitHub-style grid, 4-level color intensity per day
+- **Streaks** — Current and all-time best streaks
+- **Weekly digest** — Sessions, time spent, pace, best day, top task
+- **Intention rate** — Percentage of sessions where you completed your stated goal
+
+## Settings
+
+Access from the main menu to configure:
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| Focus duration | 25 min | Length of each focus session |
+| Break duration | 5 min | Length of each break |
+| Weekly focus goal | 20 sessions | Target sessions per week (drives daily goal) |
+
+Settings persist between sessions.
+
+## Monday Commitment
+
+Every Monday, Fora prompts you to set a session target for the week. It prefills a suggested number based on last week's performance:
+
+- Met your goal → suggests the same count
+- 70–99% of goal → suggests the goal
+- Below 70% → suggests 80% of the goal
+
+Press `Esc` to skip; Fora won't ask again until next Monday.
+
+## Session Tracking
+
+All completed sessions are saved locally in `~/.fora/fora.db`:
+
+- **Card and board** associated with each session
+- **Duration** and end time
+- **Intention and outcome** notes
+- **Chain length** (consecutive sessions without a long break)
+
+## Data Storage
+
+All data is stored locally in `~/.fora/`:
+
+| File | Contents |
+|------|----------|
+| `credential` | Trello API key and token |
+| `fora.db` | SQLite database (sessions, settings, cache) |
+
+## License
+
+MIT — see [LICENSE.md](LICENSE.md).

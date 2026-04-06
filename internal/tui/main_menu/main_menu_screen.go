@@ -10,13 +10,14 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/kelvinluime/focora/internal/cache"
-	"github.com/kelvinluime/focora/internal/systray"
-	"github.com/kelvinluime/focora/internal/tui"
-	"github.com/kelvinluime/focora/internal/tui/select_board"
-	"github.com/kelvinluime/focora/internal/tui/select_task"
-	"github.com/kelvinluime/focora/internal/tui/settings"
-	"github.com/kelvinluime/focora/styles"
+	"github.com/kelvinluime/fora/internal/cache"
+	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/activity"
+	"github.com/kelvinluime/fora/internal/tui/select_board"
+	"github.com/kelvinluime/fora/internal/tui/select_task"
+	"github.com/kelvinluime/fora/internal/tui/settings"
+	"github.com/kelvinluime/fora/styles"
 )
 
 type mainMenuListItem struct {
@@ -48,8 +49,10 @@ type mainMenuScreenModel struct {
 	spinner                       spinner.Model
 	isCreatingAppFolderIfNotExist bool
 	isCreateSqlTablesIfNotExist   bool
-	isFetchingTrelloCards         bool
+	isPreCachingCards             bool
 	currentBoardTitle             string
+	weeklyGoal                    int
+	weeklyCompleted               int
 }
 
 func NewMainMenuScreen() mainMenuScreenModel {
@@ -61,22 +64,26 @@ func NewMainMenuScreen() mainMenuScreenModel {
 	)
 
 	mainMenuList.InsertItem(0, mainMenuListItem{
-		id:          "0",
-		title:       "Work on a Task",
-		description: "🚀",
+		id:    "0",
+		title: "🚀 Work on a Task",
 	})
 	mainMenuList.InsertItem(1, mainMenuListItem{
-		id:          "1",
-		title:       "Select Board",
-		description: "📋",
+		id:    "1",
+		title: "📋 Select Board",
 	})
 	mainMenuList.InsertItem(2, mainMenuListItem{
-		id:          "2",
-		title:       "Settings",
-		description: "💻",
+		id:    "2",
+		title: "💻 Settings",
+	})
+	mainMenuList.InsertItem(3, mainMenuListItem{
+		id:    "3",
+		title: "📊 Activity",
 	})
 
 	mainMenuList.Title = "Main Menu"
+	mainMenuList.Styles.TitleBar = mainMenuList.Styles.TitleBar.PaddingLeft(0)
+	mainMenuList.Styles.PaginationStyle = mainMenuList.Styles.PaginationStyle.PaddingLeft(0)
+	mainMenuList.Styles.HelpStyle = mainMenuList.Styles.HelpStyle.PaddingLeft(0)
 	mainMenuList.SetShowStatusBar(false)
 	mainMenuList.StatusMessageLifetime = 5 * time.Second
 	mainMenuList.SetFilteringEnabled(false)
@@ -89,17 +96,19 @@ func NewMainMenuScreen() mainMenuScreenModel {
 		spinner:                       s,
 		isCreatingAppFolderIfNotExist: true,
 		isCreateSqlTablesIfNotExist:   false,
-		isFetchingTrelloCards:         true,
+		isPreCachingCards:             true,
 	}
 }
 
 func (m mainMenuScreenModel) Init() tea.Cmd {
 	cmds := make([]tea.Cmd, 0)
-	cmds = append(cmds, tea.SetWindowTitle("Focora"))
+	cmds = append(cmds, tea.SetWindowTitle("Fora"))
 	cmds = append(cmds, m.spinner.Tick)
 	cmds = append(cmds, cache.QueryCachedBoardTitle())
 	cmds = append(cmds, createAppFolderIfNotExist())
 	cmds = append(cmds, tea.WindowSize())
+	cmds = append(cmds, fetchWeeklyProgress())
+	cmds = append(cmds, preCacheCards())
 	return tea.Batch(cmds...)
 }
 
@@ -109,7 +118,9 @@ func (m mainMenuScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		h, v := styles.AppStyle.GetFrameSize()
-		m.mainMenuList.SetSize(msg.Width-h, msg.Height-v)
+		// 3 lines: weekly goal bar + 2 blank lines before list
+		const headerLines = 3
+		m.mainMenuList.SetSize(msg.Width-h, msg.Height-v-headerLines)
 	case systray.SystrayMsg:
 		switch msg.Data.(type) {
 		case systray.QuitMessage:
@@ -120,23 +131,28 @@ func (m mainMenuScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 	case spinner.TickMsg:
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		return m, cmd
+		if m.isCreatingAppFolderIfNotExist || m.isCreateSqlTablesIfNotExist || m.isPreCachingCards {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			cmds = append(cmds, cmd)
+		}
 	case chooseMenuItemMessage:
 		switch msg.itemTitle {
-		case "Work on a Task":
+		case "🚀 Work on a Task":
 			return tui.RootScreen.PushScreen(m, select_task.NewTaskScreen())
-		case "Select Board":
+		case "📋 Select Board":
 			return tui.RootScreen.PushScreen(m, select_board.NewSelectBoardScreen())
-		case "Settings":
+		case "💻 Settings":
 			return tui.RootScreen.PushScreen(m, settings.NewSettingsScreen())
+		case "📊 Activity":
+			return tui.RootScreen.PushScreen(m, activity.NewActivityScreen())
 		default:
 			return tui.RootScreen.PushScreen(m, select_board.NewSelectBoardScreen())
 		}
 	case cache.QueryCachedBoardTitleMessage:
 		if msg.Err == nil {
 			m.currentBoardTitle = msg.Title
+			m.updateWorkOnTaskTitle()
 		}
 
 		cmds = append(cmds, getCurrentBoardTitle())
@@ -146,12 +162,11 @@ func (m mainMenuScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case getCurrentBoardTitleMessage:
-		if msg.err != nil {
-			cmds = append(cmds, m.mainMenuList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error())))
+		if msg.err == nil {
+			m.currentBoardTitle = msg.title
+			m.updateWorkOnTaskTitle()
+			cmds = append(cmds, cache.CacheBoardTitle(msg.title))
 		}
-
-		m.currentBoardTitle = msg.title
-		cmds = append(cmds, cache.CacheBoardTitle(msg.title))
 
 	case createAppFolderIfNotExistMessage:
 		m.isCreatingAppFolderIfNotExist = false
@@ -168,24 +183,27 @@ func (m mainMenuScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.mainMenuList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error()))
 		}
 
-		cmds = append(cmds, fetchTrelloCards())
-	case fetchTrelloCardsMessage:
-		if msg.err == nil {
+		cmds = append(cmds, fetchMondayCommitment())
+	case mondayCommitmentMessage:
+		if msg.show {
+			return tui.RootScreen.PushScreen(m, NewMondayCommitmentScreen(msg.lastWeekSessions, msg.weeklyGoal, msg.currentWeek))
+		}
+	case preCacheCardsMessage:
+		if msg.err == nil && len(msg.cards) > 0 {
 			cmds = append(cmds, cache.CacheCards(msg.cards))
 		} else {
-			cmds = append(cmds, m.mainMenuList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.err.Error())))
+			m.isPreCachingCards = false
 		}
-
-		m.isFetchingTrelloCards = false
 	case cache.CacheCardsMessage:
-		if msg.Err != nil {
-			return m, m.mainMenuList.NewStatusMessage(styles.ErrorStatusMessageStyle(msg.Err.Error()))
+		m.isPreCachingCards = false
+	case weeklyProgressMessage:
+		if msg.err == nil {
+			m.weeklyGoal = msg.goal
+			m.weeklyCompleted = msg.completed
 		}
-
-		m.isFetchingTrelloCards = false
 	}
 
-	if m.isCreateSqlTablesIfNotExist || m.isCreatingAppFolderIfNotExist {
+	if m.isCreateSqlTablesIfNotExist || m.isCreatingAppFolderIfNotExist || m.isPreCachingCards {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		cmds = append(cmds, cmd)
@@ -197,6 +215,10 @@ func (m mainMenuScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+func (m *mainMenuScreenModel) updateWorkOnTaskTitle() {
+	// no-op: board title is visible on the task screen
+}
+
 func (m mainMenuScreenModel) View() string {
 	var sb = strings.Builder{}
 
@@ -205,18 +227,11 @@ func (m mainMenuScreenModel) View() string {
 	} else if m.isCreateSqlTablesIfNotExist {
 		sb.WriteString(fmt.Sprintf("\n\n   %s Initializing local database...\n\n", m.spinner.View()))
 	} else {
-		if m.isFetchingTrelloCards {
-			sb.WriteString(m.spinner.View())
-			sb.WriteString(" ")
-		} else {
-			sb.WriteString("  ")
-		}
-
-		sb.WriteString("current board: ")
-		sb.WriteString(activeForegroundBold.Render(m.currentBoardTitle))
+		sb.WriteString(renderWeeklyProgress(m.weeklyCompleted, m.weeklyGoal))
 		sb.WriteString("\n\n")
 		sb.WriteString(m.mainMenuList.View())
 	}
 
-	return styles.AppStyle.Render(sb.String())
+	rendered := styles.AppStyle.Render(sb.String())
+	return rendered
 }
