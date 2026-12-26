@@ -92,13 +92,17 @@ Fora will create the local database, load your Trello boards, and guide you thro
 
 | Key | Action |
 |-----|--------|
-| `Enter` | View description / start timer |
+| `Enter` | View description |
 | `n` | Add a new card |
 | `c` | Archive selected card |
 | `,` | Move card to the previous column |
 | `.` | Move card to the next column |
 
 Cards show due dates with color coding. Overdue cards are highlighted.
+
+The session controls (`Space`, `r`, `s`) aren't on this screen: the clock isn't
+counting here, so there's nothing to pause. They live on the timer screen and on
+the active card's notes — the two places the clock runs.
 
 ## Timer
 
@@ -118,9 +122,15 @@ The timer displays:
 
 During breaks, Fora suggests a random activity (stretching, hydration, eye rest, etc.).
 
+The clock only counts on the timer screen and on the notes for the card you're
+working on — so the screen you're on always tells you whether time is accruing,
+and browsing boards or settings never banks focus time. Elsewhere the header
+shows the stopped clock marked `(paused)`; it picks up again by itself when you
+come back, with no need to press `Space` unless you paused it yourself.
+
 ## Description Editor
 
-Press `Enter` on any task to open its Trello card description in a vim-style editor. The timer keeps running in the background.
+Press `Enter` on any task to open its Trello card description in a vim-style editor (or `Space` to start the timer directly). Editing the notes of the card you're currently working on keeps the timer counting — it's the same task. Opening another card's notes holds the clock.
 
 ### Modes
 
@@ -143,8 +153,9 @@ Press `Enter` on any task to open its Trello card description in a vim-style edi
 | `dd` | Delete line |
 | `u` | Undo |
 | `n` / `N` | Next / previous search match |
+| `Space` | Pause / resume the running session |
 | `v` | Open version history |
-| `:help` | Show full help |
+| `?` / `:help` | Show full help |
 
 Numeric prefixes work (e.g. `5j` moves down 5 lines).
 

@@ -7,25 +7,33 @@ import (
 )
 
 type delegateKeyMap struct {
-	choose      key.Binding
-	startTimer  key.Binding
-	back        key.Binding
-	moveRight   key.Binding
-	moveLeft    key.Binding
-	addTask     key.Binding
-	archiveTask key.Binding
-	escape      key.Binding
+	choose       key.Binding
+	hideNames    key.Binding
+	description  key.Binding
+	back         key.Binding
+	moveRight    key.Binding
+	moveLeft     key.Binding
+	addTask      key.Binding
+	renameTask   key.Binding
+	archiveTask  key.Binding
+	viewArchived key.Binding
+	escape       key.Binding
+	help         key.Binding
 }
 
 func newDelegateKeyMap() *delegateKeyMap {
 	return &delegateKeyMap{
 		choose: key.NewBinding(
+			key.WithKeys(" "),
+			key.WithHelp("space", "start / switch"),
+		),
+		hideNames: key.NewBinding(
+			key.WithKeys("i"),
+			key.WithHelp("i", "hide / show"),
+		),
+		description: key.NewBinding(
 			key.WithKeys("enter"),
 			key.WithHelp("enter", "description"),
-		),
-		startTimer: key.NewBinding(
-			key.WithKeys(" "),
-			key.WithHelp("space", "start timer"),
 		),
 		back: key.NewBinding(
 			key.WithKeys("b"),
@@ -43,26 +51,39 @@ func newDelegateKeyMap() *delegateKeyMap {
 			key.WithKeys("n"),
 			key.WithHelp("n", "new task"),
 		),
+		renameTask: key.NewBinding(
+			key.WithKeys("e"),
+			key.WithHelp("e", "edit title"),
+		),
 		archiveTask: key.NewBinding(
 			key.WithKeys("c"),
 			key.WithHelp("c", "archive task"),
+		),
+		viewArchived: key.NewBinding(
+			key.WithKeys("a"),
+			key.WithHelp("a", "view archived"),
 		),
 		escape: key.NewBinding(
 			key.WithKeys("esc"),
 			key.WithHelp("esc", "escape"),
 		),
+		help: key.NewBinding(
+			key.WithKeys("?"),
+			key.WithHelp("?", "help"),
+		),
 	}
 }
 
-type chooseMenuItemMessage struct {
+// enterCardMessage is emitted when the user presses space on a card: start a
+// session for it (or switch the running session to it) and open the timer.
+type enterCardMessage struct {
 	itemID    string
 	itemTitle string
 }
 
-type startTimerMessage struct {
-	itemID    string
-	itemTitle string
-}
+// Global session controls from the cards screen (no-ops if no session runs):
+// i hides/shows names.
+type toggleHideMessage struct{}
 
 type openDescriptionMessage struct {
 	itemID    string
@@ -81,24 +102,26 @@ func newItemDelegate(keys *delegateKeyMap) list.DefaultDelegate {
 	d.Styles.DimmedDesc = d.Styles.DimmedDesc.PaddingLeft(0)
 
 	d.UpdateFunc = func(msg tea.Msg, m *list.Model) tea.Cmd {
-		if item, ok := m.SelectedItem().(taskListItem); ok {
+		if item, ok := m.SelectedItem().(taskListItem); ok && item.ID() != "" {
 			switch msg := msg.(type) {
 			case tea.KeyMsg:
 				switch {
 				case key.Matches(msg, keys.choose):
+					return func() tea.Msg {
+						return enterCardMessage{
+							itemID:    item.ID(),
+							itemTitle: item.Title(),
+						}
+					}
+				case key.Matches(msg, keys.description):
 					return func() tea.Msg {
 						return openDescriptionMessage{
 							itemID:    item.ID(),
 							itemTitle: item.Title(),
 						}
 					}
-				case key.Matches(msg, keys.startTimer):
-					return func() tea.Msg {
-						return startTimerMessage{
-							itemID:    item.ID(),
-							itemTitle: item.Title(),
-						}
-					}
+				case key.Matches(msg, keys.hideNames):
+					return func() tea.Msg { return toggleHideMessage{} }
 				}
 			}
 		}
@@ -108,12 +131,15 @@ func newItemDelegate(keys *delegateKeyMap) list.DefaultDelegate {
 
 	help := []key.Binding{
 		keys.choose,
-		keys.startTimer,
+		keys.hideNames,
+		keys.description,
 		keys.moveLeft,
 		keys.moveRight,
 		keys.back,
 		keys.addTask,
+		keys.renameTask,
 		keys.archiveTask,
+		keys.viewArchived,
 	}
 
 	d.ShortHelpFunc = func() []key.Binding {

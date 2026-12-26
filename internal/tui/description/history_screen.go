@@ -8,14 +8,13 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/timer"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/kelvinluime/fora/internal/commands"
-	"github.com/kelvinluime/fora/internal/config"
-	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/session"
 	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/common"
 	"github.com/kelvinluime/fora/styles"
 )
 
@@ -146,27 +145,20 @@ type historyScreenModel struct {
 	height         int
 	previewFocused bool
 	lastSelected   int // track selection changes for preview updates
-
-	// Background timer state (carried over from description screen)
-	bgTimer       timer.Model
-	bgTimerActive bool
-	bgFocused     bool
-	bgFocusDur    time.Duration
-	bgBreakDur    time.Duration
-	bgBoardTitle  string
-	bgBoardId     string
-	bgChainLength int
+	holdsTimer     bool
 }
 
-func NewHistoryScreen(cardID, cardTitle string) historyScreenModel {
-	return newHistoryScreen(cardID, cardTitle, 0, true, 0, 0, "", "", 0)
+// HoldsTimer keeps the clock counting while browsing versions of the card the
+// session is on. The answer is passed down from the description screen that
+// pushed this one rather than re-derived: for a mirror card, cardID here is the
+// origin card's ID, which never matches the session's.
+func (m historyScreenModel) HoldsTimer() bool { return m.holdsTimer }
+
+func NewHistoryScreen(cardID, cardTitle string, holdsTimer bool) historyScreenModel {
+	return newHistoryScreen(cardID, cardTitle, holdsTimer)
 }
 
-func NewHistoryScreenWithTimer(cardID, cardTitle string, remainingSeconds int, focused bool, focusDurMin, breakDurMin int, boardTitle, boardId string, chainLength int) historyScreenModel {
-	return newHistoryScreen(cardID, cardTitle, remainingSeconds, focused, focusDurMin, breakDurMin, boardTitle, boardId, chainLength)
-}
-
-func newHistoryScreen(cardID, cardTitle string, remainingSeconds int, focused bool, focusDurMin, breakDurMin int, boardTitle, boardId string, chainLength int) historyScreenModel {
+func newHistoryScreen(cardID, cardTitle string, holdsTimer bool) historyScreenModel {
 	delegateKeys := newHistoryDelegateKeyMap()
 	delegate := newHistoryDelegate(delegateKeys)
 	l := list.New([]list.Item{}, delegate, 0, 0)
@@ -180,6 +172,7 @@ func newHistoryScreen(cardID, cardTitle string, remainingSeconds int, focused bo
 	m := historyScreenModel{
 		cardID:       cardID,
 		cardTitle:    cardTitle,
+		holdsTimer:   holdsTimer,
 		list:         l,
 		delegateKeys: delegateKeys,
 		spinner:      spinner.New(),
@@ -187,30 +180,24 @@ func newHistoryScreen(cardID, cardTitle string, remainingSeconds int, focused bo
 		lastSelected: -1,
 	}
 
-	if remainingSeconds > 0 && focusDurMin > 0 {
-		m.bgTimerActive = true
-		m.bgFocused = focused
-		m.bgFocusDur = time.Duration(focusDurMin) * time.Minute
-		m.bgBreakDur = time.Duration(breakDurMin) * time.Minute
-		m.bgTimer = timer.New(time.Duration(remainingSeconds) * time.Second)
-		m.bgBoardTitle = boardTitle
-		m.bgBoardId = boardId
-		m.bgChainLength = chainLength
+	// Synchronous terminal size read so the first render is already at the
+	// real width instead of flashing the 80-column fallback until the async
+	// WindowSizeMsg from Init() lands. Mirrors the WindowSizeMsg handler.
+	if w, h := common.TerminalSizeSync(); w > 0 && h > 0 {
+		m.width = w
+		m.height = h
+		m.resizeComponents()
 	}
 
 	return m
 }
 
 func (m historyScreenModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{
+	return tea.Batch(
 		tea.WindowSize(),
 		commands.FetchDescriptionHistory(m.cardID),
 		m.spinner.Tick,
-	}
-	if m.bgTimerActive {
-		cmds = append(cmds, m.bgTimer.Start())
-	}
-	return tea.Batch(cmds...)
+	)
 }
 
 func (m historyScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -235,6 +222,24 @@ func (m historyScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return tui.RootScreen.PopScreen()
 		case "q":
 			return m, tea.Quit
+		case " ":
+			if m.holdsTimer {
+				session.Default.Toggle()
+			}
+			return m, nil
+		case "r":
+			if m.holdsTimer {
+				session.Default.Reset()
+			}
+			return m, nil
+		case "s":
+			if m.holdsTimer {
+				session.Default.Skip()
+			}
+			return m, nil
+		case "i":
+			common.ToggleHide()
+			return m, nil
 		case "tab":
 			if len(m.entries) > 0 {
 				m.previewFocused = !m.previewFocused
@@ -277,57 +282,9 @@ func (m historyScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return model, tea.Batch(initCmd, revertCmd)
 
-	case timer.TickMsg:
-		if m.bgTimerActive {
-			var cmd tea.Cmd
-			m.bgTimer, cmd = m.bgTimer.Update(msg)
-			remainingSeconds := int(m.bgTimer.Timeout.Seconds())
-			config.SetCachedTimerState(remainingSeconds, m.bgFocused)
-			var title string
-			if m.bgFocused {
-				title = m.cardTitle
-			} else {
-				title = "Break"
-			}
-			tui.RootScreen.PublishMessage(systray.SystrayMsg{
-				Data: systray.TickTimerMessage{
-					TimeLeft: bgTimerMMSS(m.bgTimer.Timeout),
-					Title:    title,
-					Paused:   false,
-				},
-			})
-			return m, cmd
-		}
-
-	case timer.StartStopMsg:
-		if m.bgTimerActive {
-			var cmd tea.Cmd
-			m.bgTimer, cmd = m.bgTimer.Update(msg)
-			return m, cmd
-		}
-
-	case timer.TimeoutMsg:
-		if m.bgTimerActive {
-			var cmds []tea.Cmd
-
-			if m.bgFocused {
-				m.bgChainLength++
-				cmds = append(cmds, saveBgFocusSession(
-					m.cardID, m.cardTitle,
-					m.bgBoardTitle, m.bgBoardId,
-					int(m.bgFocusDur.Seconds()),
-					m.bgChainLength,
-				))
-				m.bgTimer = timer.New(m.bgBreakDur)
-			} else {
-				m.bgTimer = timer.New(m.bgFocusDur)
-			}
-
-			m.bgFocused = !m.bgFocused
-			config.SetCachedTimerState(int(m.bgTimer.Timeout.Seconds()), m.bgFocused)
-			cmds = append(cmds, m.bgTimer.Start())
-			return m, tea.Batch(cmds...)
-		}
+	case session.TickMsg:
+		// Global session advanced/changed — re-render the header timer.
+		return m, nil
 
 	case spinner.TickMsg:
 		if m.loading {
@@ -359,8 +316,8 @@ func (m *historyScreenModel) resizeComponents() {
 	innerWidth := m.width - h
 	innerHeight := m.height - v
 
-	// Card header (2 lines) + title "version history" + blank (2 lines)
-	availableHeight := innerHeight - 4
+	// header + rule (2) + blank (2) + card-title subtitle (1) + blank (2)
+	availableHeight := innerHeight - 7
 
 	// Split: top half for list, bottom half for preview
 	listHeight := availableHeight / 2
@@ -392,85 +349,99 @@ func (m *historyScreenModel) updatePreviewContent() {
 		m.viewport.SetContent(styles.SubtleStyle.Render("(empty description)"))
 		return
 	}
-	cleaned := cleanMarkdownLinks(desc)
+	cleaned := HyperlinkURLs(CleanMarkdownLinks(desc))
 	m.viewport.SetContent(cleaned)
 }
 
 func (m historyScreenModel) View() string {
-	cardHeader := "card: " + activeForegroundBold.Render(m.cardTitle) + "\n\n"
-
-	timerSuffix := ""
-	if m.bgTimerActive {
-		timerText := bgTimerMMSS(m.bgTimer.Timeout)
-		if !m.bgFocused {
-			timerText += " (break)"
-		}
-		timerSuffix = "  " + styles.SubtleStyle.Render(timerText)
-	}
-
-	if m.loading {
-		content := cardHeader + titleStyle.Render("version history") + timerSuffix + "\n\n" +
-			m.spinner.View() + " Loading version history..."
-		return lipgloss.NewStyle().Padding(1, 4).Render(content)
-	}
-
-	if m.errMsg != "" {
-		content := cardHeader + titleStyle.Render("version history") + timerSuffix + "\n\n" +
-			styles.ErrorStyle.Render("Error: "+m.errMsg)
-		return lipgloss.NewStyle().Padding(1, 4).Render(content)
-	}
-
-	if len(m.entries) == 0 {
-		content := cardHeader + titleStyle.Render("version history") + timerSuffix + "\n\n" +
-			styles.SubtleStyle.Render("No version history available.")
-		return lipgloss.NewStyle().Padding(1, 4).Render(content)
+	width := m.width
+	if width <= 0 {
+		width = 80
 	}
 
 	var sb strings.Builder
-
-	// Card title
-	sb.WriteString(cardHeader)
-
-	// Title with timer
-	sb.WriteString(titleStyle.Render("version history"))
-	sb.WriteString(timerSuffix)
+	sb.WriteString(common.Header("versions", common.HeaderRight(), width))
+	sb.WriteString("\n\n")
+	sb.WriteString(" " + styles.DMutedStyle.Render(common.Truncate(m.cardTitle, 60)+" ▸ version history"))
 	sb.WriteString("\n\n")
 
-	// List
-	sb.WriteString(m.list.View())
+	if m.loading {
+		sb.WriteString(" " + m.spinner.View() + " Loading version history...")
+		return common.RenderFrame(sb.String(), width, m.height)
+	}
 
-	// Preview pane
+	if m.errMsg != "" {
+		sb.WriteString(" " + styles.ErrorStyle.Render("Error: "+m.errMsg))
+		return common.RenderFrame(sb.String(), width, m.height)
+	}
+
+	if len(m.entries) == 0 {
+		sb.WriteString(" " + styles.DMutedStyle.Render("No version history available."))
+		return common.RenderFrame(sb.String(), width, m.height)
+	}
+
+	// Version list
+	for i, e := range m.entries {
+		local := e.Date.Local()
+		dateStr := local.Format("Jan 2, 2006  3:04 PM")
+		timeAgo := styles.DMutedStyle.Render(formatTimeAgo(e.Date))
+		currentMark := ""
+		if i == 0 {
+			currentMark = "  " + styles.DGreenStyle.Render("current")
+		}
+		chars := styles.DMutedStyle.Render(fmt.Sprintf("· %d chars", len(e.OldDesc)))
+		author := ""
+		if e.AuthorName != "" {
+			author = styles.DMutedStyle.Render("· " + e.AuthorName)
+		}
+
+		if i == m.list.Index() {
+			sb.WriteString(" " + styles.DBrandBold.Render("▌") + " " + styles.DTextBold.Render(dateStr) + "  " + timeAgo + currentMark + "  " + chars + " " + author + "\n")
+		} else {
+			sb.WriteString("   " + styles.DMutedStyle.Render(dateStr) + "  " + timeAgo + currentMark + "  " + chars + " " + author + "\n")
+		}
+	}
+
 	sb.WriteString("\n")
-	previewLabel := "Preview (revert to this)"
-	if m.previewFocused {
-		previewLabel += "  " + styles.WarningStyle.Render("[scrolling]")
-	}
-	sb.WriteString(styles.SubtleStyle.Render(previewLabel) + "\n")
 
-	contentWidth := m.width - 10
-	if contentWidth < 20 {
-		contentWidth = 20
+	// Preview section — plain rule instead of rounded border
+	previewLabel := "PREVIEW"
+	if m.list.Index() >= 0 && m.list.Index() < len(m.entries) {
+		entry := m.entries[m.list.Index()]
+		previewLabel += styles.DMutedStyle.Render(" · revert to " + entry.Date.Local().Format("Jan 2, 2006"))
 	}
-	borderStyle := previewBorderStyle
 	if m.previewFocused {
-		borderStyle = previewBorderFocusedStyle
+		previewLabel += "  " + styles.DMutedStyle.Render("[scrolling]")
 	}
-	preview := borderStyle.
-		Width(contentWidth - 2).
-		Render(m.viewport.View())
-	sb.WriteString(preview)
+	sb.WriteString(" " + styles.DMutedStyle.Render(previewLabel) + "\n")
 
-	// Footer
+	previewContent := m.viewport.View()
+	if previewContent == "" {
+		previewContent = styles.DMutedStyle.Render("(empty description)")
+	}
+	for _, line := range strings.Split(previewContent, "\n") {
+		sb.WriteString(" " + line + "\n")
+	}
+
+	// Key bar
+	content := sb.String()
+	contentLines := strings.Count(content, "\n")
+	keyBarLines := 2
+	filler := m.height - contentLines - keyBarLines
+	if filler > 0 {
+		sb.WriteString(strings.Repeat("\n", filler))
+	}
+	sb.WriteString(common.ThinRule(width))
 	sb.WriteString("\n")
 	if m.previewFocused {
-		sb.WriteString(styles.SubtleStyle.Render("j/k scroll  tab list  esc back"))
+		sb.WriteString(common.KeyBar("j/k", "scroll", "tab", "list", "esc", "back"))
 	} else {
-		sb.WriteString(styles.SubtleStyle.Render("tab preview  enter revert  b back"))
+		keys := append([]string{"tab", "preview", "enter", "revert"}, common.SessionKeyHints()...)
+		keys = append(keys, "b", "back")
+		sb.WriteString(common.KeyBar(keys...))
 	}
 
-	return lipgloss.NewStyle().
-		Padding(1, 4).
-		Render(sb.String())
+	return common.RenderFrame(sb.String(), width, m.height)
 }
 
 func formatTimeAgo(t time.Time) string {

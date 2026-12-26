@@ -125,6 +125,20 @@ func CreateTablesIfNotExist() error {
 			title text NOT NULL
 		)`,
 		`
+		CREATE TABLE IF NOT EXISTS board_list_order_cache (
+			board_id text NOT NULL,
+			list_name text NOT NULL,
+			position integer NOT NULL
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS archived_cards_cache (
+			id text NOT NULL,
+			name text NOT NULL,
+			list_name text NOT NULL,
+			board_id text NOT NULL,
+			archived_at datetime
+		)`,
+		`
 		CREATE TABLE IF NOT EXISTS focus_sessions (
 			card_id text NOT NULL,
 			card_name text NOT NULL,
@@ -132,6 +146,46 @@ func CreateTablesIfNotExist() error {
 			board_id text NOT NULL,
 			duration integer NOT NULL,
 			end_time datetime NOT NULL
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS cursor_position_cache (
+			board_id text PRIMARY KEY,
+			list_name text NOT NULL,
+			card_id text NOT NULL DEFAULT ''
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS card_attachments_cache (
+			card_id text NOT NULL,
+			id text NOT NULL,
+			name text NOT NULL,
+			url text NOT NULL,
+			mime_type text NOT NULL DEFAULT '',
+			pos real NOT NULL DEFAULT 0
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS local_boards (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS local_lists (
+			id TEXT PRIMARY KEY,
+			board_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			pos REAL NOT NULL DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`
+		CREATE TABLE IF NOT EXISTS local_cards (
+			id TEXT PRIMARY KEY,
+			list_id TEXT NOT NULL,
+			board_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			pos REAL NOT NULL DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 	}
 
@@ -142,6 +196,23 @@ func CreateTablesIfNotExist() error {
 		}
 	}
 
+	// board_title_cache had no unique constraint on id, so every
+	// CacheBoardTitle call was a plain INSERT rather than a real replace —
+	// the table could grow without bound, and which of several
+	// duplicate rows a SELECT for a given id returned was unspecified.
+	// Deduplicate down to the most recently written row per id (highest
+	// rowid) before adding the unique index, since creating a unique index
+	// over data that already violates uniqueness fails.
+	if _, err := p.Exec(`
+		DELETE FROM board_title_cache
+		WHERE rowid NOT IN (SELECT MAX(rowid) FROM board_title_cache GROUP BY id)
+	`); err != nil {
+		return err
+	}
+	if _, err := p.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_board_title_cache_id ON board_title_cache(id)`); err != nil {
+		return err
+	}
+
 	migrations := []string{
 		// cards_cache columns
 		"ALTER TABLE cards_cache ADD COLUMN order_index integer",
@@ -150,6 +221,11 @@ func CreateTablesIfNotExist() error {
 		"ALTER TABLE cards_cache ADD COLUMN due datetime",
 		"ALTER TABLE cards_cache ADD COLUMN due_complete integer DEFAULT 0",
 		"ALTER TABLE cards_cache ADD COLUMN description text DEFAULT ''",
+		"ALTER TABLE cards_cache ADD COLUMN attachment_count integer DEFAULT 0",
+		// local_boards columns
+		"ALTER TABLE local_boards ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
+		// local_cards columns
+		"ALTER TABLE local_cards ADD COLUMN archived_at DATETIME",
 		// focus_sessions columns
 		"ALTER TABLE focus_sessions ADD COLUMN board_id text",
 		"ALTER TABLE focus_sessions ADD COLUMN intention text",
@@ -157,6 +233,7 @@ func CreateTablesIfNotExist() error {
 		"ALTER TABLE focus_sessions ADD COLUMN distraction_count integer DEFAULT 0",
 		"ALTER TABLE focus_sessions ADD COLUMN intention_outcome text",
 		"ALTER TABLE focus_sessions ADD COLUMN energy_level integer",
+		"ALTER TABLE focus_sessions ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0",
 	}
 
 	for _, stmt := range migrations {

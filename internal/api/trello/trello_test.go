@@ -166,3 +166,75 @@ func TestMoveCardToList_MovesAndBottom(t *testing.T) {
 		}
 	})
 }
+
+// TestAddCard_PostsToDocumentedCardsEndpointWithPos guards against
+// regressing to adlio/trello's List.AddCard, which posts to the
+// undocumented /1/lists/{id}/cards path and was observed to silently
+// ignore a requested pos — this asserts the card is created via the
+// documented POST /1/cards endpoint, with idList and pos both present in
+// that single request, and that the server's returned pos round-trips back
+// onto the returned card.
+func TestAddCard_PostsToDocumentedCardsEndpointWithPos(t *testing.T) {
+	boardID := "b1"
+	listID := "listDoing"
+
+	var postedToCards bool
+	var postedToListsCards bool
+	var gotIDList, gotName, gotPos string
+
+	routes := map[string]http.HandlerFunc{
+		"lists/" + listID: func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				t.Fatalf("expected GET on lists/%s, got %s", listID, r.Method)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": listID, "name": "Doing"})
+		},
+		"cards": func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				t.Fatalf("expected POST on /cards, got %s", r.Method)
+			}
+			if err := r.ParseForm(); err != nil {
+				t.Fatalf("ParseForm: %v", err)
+			}
+			postedToCards = true
+			gotIDList = r.Form.Get("idList")
+			gotName = r.Form.Get("name")
+			gotPos = r.Form.Get("pos")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "newCard1",
+				"idList": gotIDList,
+				"name":   gotName,
+				"pos":    250.0,
+			})
+		},
+		"lists/" + listID + "/cards": func(w http.ResponseWriter, r *http.Request) {
+			postedToListsCards = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "wrongCard"})
+		},
+	}
+
+	withMockTrello(t, routes, func() {
+		card, err := AddCard(boardID, listID, "New Card", 250, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !postedToCards {
+			t.Fatal("expected a POST to the documented /cards endpoint")
+		}
+		if postedToListsCards {
+			t.Fatal("must not use the undocumented /lists/{id}/cards endpoint — it silently ignores pos")
+		}
+		if gotIDList != listID {
+			t.Fatalf("expected idList=%q, got %q", listID, gotIDList)
+		}
+		if gotName != "New Card" {
+			t.Fatalf("expected name=%q, got %q", "New Card", gotName)
+		}
+		if gotPos != "250.000000" {
+			t.Fatalf("expected pos=250.000000, got %q", gotPos)
+		}
+		if card.Pos != 250 {
+			t.Fatalf("expected returned card.Pos=250, got %v", card.Pos)
+		}
+	})
+}

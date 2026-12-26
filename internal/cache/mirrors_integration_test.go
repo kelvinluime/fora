@@ -1,4 +1,4 @@
-package select_task
+package cache
 
 import (
 	"testing"
@@ -13,17 +13,17 @@ func TestResolveMirrorNames_InMemory(t *testing.T) {
 	cards := []*trello.Card{
 		{
 			ID:        "card1",
-			ShortLink: "tuEkV9P7",
+			ShortLink: "AbCd1234",
 			Name:      "Actual Card Name",
 			Due:       &due,
 		},
 		{
 			ID:   "card2",
-			Name: "https://trello.com/c/tuEkV9P7",
+			Name: "https://trello.com/c/AbCd1234",
 		},
 		{
 			ID:   "card3",
-			Name: "https://trello.com/c/tuEkV9P7/some-slug",
+			Name: "https://trello.com/c/AbCd1234/some-slug",
 		},
 		{
 			ID:   "card4",
@@ -35,7 +35,7 @@ func TestResolveMirrorNames_InMemory(t *testing.T) {
 		},
 	}
 
-	resolveMirrorNames(cards)
+	ResolveMirrorNames(cards)
 
 	tests := []struct {
 		cardID       string
@@ -64,5 +64,38 @@ func TestResolveMirrorNames_InMemory(t *testing.T) {
 				t.Errorf("card %s hasDue = %v, want %v", tt.cardID, card.Due != nil, tt.expectedDue)
 			}
 		})
+	}
+}
+
+// TestResolveMirrorNames_ExtraIndex covers the case that motivated it: a
+// batch (e.g. archived cards) that mirrors a card outside that batch but
+// still on the same board (e.g. an open card) — the target must be found via
+// extraIndex, not just within cards itself.
+func TestResolveMirrorNames_ExtraIndex(t *testing.T) {
+	cards := []*trello.Card{
+		{
+			ID:   "archived1",
+			Name: "https://trello.com/c/openCard1",
+		},
+	}
+	openCards := []*trello.Card{
+		{
+			ID:        "open1",
+			ShortLink: "openCard1",
+			Name:      "The Real Open Card",
+		},
+	}
+
+	ResolveMirrorNames(cards, openCards)
+
+	if cards[0].Name != "The Real Open Card" {
+		t.Errorf("name = %q, want resolved via extraIndex", cards[0].Name)
+	}
+	// extraIndex must not be mutated or included in the returned cards.
+	if len(cards) != 1 {
+		t.Errorf("len(cards) = %d, want 1 (extraIndex must not be appended into cards)", len(cards))
+	}
+	if openCards[0].Name != "The Real Open Card" {
+		t.Errorf("extraIndex card was mutated: %q", openCards[0].Name)
 	}
 }

@@ -6,10 +6,10 @@ ifneq (,$(wildcard .env))
 endif
 
 run:
-	go run .
+	GOWORK=off go run .
 
 test:
-	go test . ./internal/...
+	GOWORK=off go test ./...
 
 docker: docker-build docker-run
 

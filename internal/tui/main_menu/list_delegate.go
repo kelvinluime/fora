@@ -40,6 +40,7 @@ func newDelegateKeyMap() *delegateKeyMap {
 
 type chooseMenuItemMessage struct {
 	itemTitle string
+	itemID    string
 }
 
 func newItemDelegate(keys *delegateKeyMap) list.DefaultDelegate {
@@ -66,8 +67,9 @@ func newItemDelegate(keys *delegateKeyMap) list.DefaultDelegate {
 					title := item.Title()
 					// switch title := item.Title(); title {
 					// case "Select board":
+					id := item.ID()
 					cmds = append(cmds, func() tea.Msg {
-						return chooseMenuItemMessage{itemTitle: title}
+						return chooseMenuItemMessage{itemTitle: title, itemID: id}
 					})
 					// }
 
