@@ -31,12 +31,32 @@ func getConfig(name string) (string, error) {
 	return viperClient.GetString(name), nil
 }
 
+// queryConfig returns the most recently written value for key. The config
+// table has no unique constraint on key (every Set* call is a plain INSERT,
+// never a real replace), so a key can accumulate many rows over the app's
+// lifetime — "most recent" is decided entirely by this ordering.
+// created_at has only second resolution (SQLite's CURRENT_TIMESTAMP), so two
+// writes to the same key within the same second tie on it; ordering by rowid
+// too breaks that tie deterministically in favor of whichever write actually
+// happened last, instead of leaving it to SQLite's unspecified tie-break
+// order — which could otherwise silently resurface a stale value.
 func queryConfig(name string) (*sql.Rows, error) {
-	return db.Query("SELECT value FROM config WHERE key = ? ORDER BY created_at DESC LIMIT 1", name)
+	return db.Query("SELECT value FROM config WHERE key = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", name)
+}
+
+// currentBoardIdKey is the config key holding the current board id for the
+// active mode. Local mode and Trello mode track their current board
+// separately, so toggling modes doesn't leave the cards screen pointed at a
+// board id that only means something in the other mode.
+func currentBoardIdKey() string {
+	if enabled, _ := GetLocalMode(); enabled {
+		return "local_current_board_id"
+	}
+	return "current_board_id"
 }
 
 func GetCurrentBoardId() (string, error) {
-	rows, queryErr := queryConfig("current_board_id")
+	rows, queryErr := queryConfig(currentBoardIdKey())
 	if queryErr != nil {
 		return "", queryErr
 	}
@@ -53,6 +73,18 @@ func GetCurrentBoardId() (string, error) {
 	}
 
 	return id, nil
+}
+
+// SetCurrentBoardId persists the current board id for the active mode,
+// replacing any previous value rather than appending a new row (as the old
+// select-board write did — that key grew by one row per board switch).
+func SetCurrentBoardId(id string) error {
+	key := currentBoardIdKey()
+	if _, err := db.ExecuteQuery("DELETE FROM config WHERE key = ?", key); err != nil {
+		return err
+	}
+	_, err := db.ExecuteQuery("INSERT INTO config (key, value) VALUES (?, ?)", key, id)
+	return err
 }
 
 func CreateConfigFileIfNotExist() error {
@@ -270,6 +302,135 @@ func GetMondayCommitmentWeek() (string, error) {
 func SetMondayCommitmentWeek(week string) error {
 	query := "INSERT OR REPLACE INTO config (key, value) VALUES ('monday_commitment_week', ?)"
 	_, err := db.ExecuteQuery(query, week)
+	return err
+}
+
+func GetActiveTimerCardID() string {
+	rows, err := queryConfig("active_timer_card_id")
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var id string
+	if rows.Next() {
+		rows.Scan(&id)
+	}
+	return id
+}
+
+func SetActiveTimerCardID(cardID string) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('active_timer_card_id', ?)", cardID)
+	return err
+}
+
+// GetActiveTimerBoardId returns the board ID the active-timer card (see
+// GetActiveTimerCardID) belongs to, so screens outside that board — the
+// board list, in particular — can show which board a running/paused timer
+// is on.
+func GetActiveTimerBoardId() string {
+	rows, err := queryConfig("active_timer_board_id")
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var id string
+	if rows.Next() {
+		rows.Scan(&id)
+	}
+	return id
+}
+
+func SetActiveTimerBoardId(boardId string) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('active_timer_board_id', ?)", boardId)
+	return err
+}
+
+// GetActiveTimerCardTitle / GetActiveTimerBoardTitle return the card and board
+// titles for the active-timer session, persisted so the header and systray can
+// still name what's being worked on after an app restart.
+func GetActiveTimerCardTitle() string {
+	rows, err := queryConfig("active_timer_card_title")
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var v string
+	if rows.Next() {
+		rows.Scan(&v)
+	}
+	return v
+}
+
+func SetActiveTimerCardTitle(title string) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('active_timer_card_title', ?)", title)
+	return err
+}
+
+func GetActiveTimerBoardTitle() string {
+	rows, err := queryConfig("active_timer_board_title")
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var v string
+	if rows.Next() {
+		rows.Scan(&v)
+	}
+	return v
+}
+
+func SetActiveTimerBoardTitle(title string) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('active_timer_board_title', ?)", title)
+	return err
+}
+
+func GetAnonymousMode() (bool, error) {
+	rows, queryErr := queryConfig("anonymous_mode")
+	if queryErr != nil {
+		return false, queryErr
+	}
+	defer rows.Close()
+
+	var val string
+	for rows.Next() {
+		if err := rows.Scan(&val); err != nil {
+			return false, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+
+	return val == "true", nil
+}
+
+func SetAnonymousMode(enabled bool) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('anonymous_mode', ?)", strconv.FormatBool(enabled))
+	return err
+}
+
+func GetLocalMode() (bool, error) {
+	rows, queryErr := queryConfig("local_mode")
+	if queryErr != nil {
+		return false, queryErr
+	}
+	defer rows.Close()
+
+	var val string
+	for rows.Next() {
+		if err := rows.Scan(&val); err != nil {
+			return false, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+
+	return val == "true", nil
+}
+
+func SetLocalMode(enabled bool) error {
+	_, err := db.ExecuteQuery("INSERT OR REPLACE INTO config (key, value) VALUES ('local_mode', ?)", strconv.FormatBool(enabled))
 	return err
 }
 

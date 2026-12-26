@@ -6,7 +6,6 @@ package systray
 import (
 	"fmt"
 	"os/exec"
-	"strconv"
 
 	"github.com/getlantern/systray"
 )
@@ -18,9 +17,9 @@ type SystrayMsg struct {
 
 var (
 	mPauseResume *systray.MenuItem
-	mSkip         *systray.MenuItem
-	mReset        *systray.MenuItem
-	mShowUI       *systray.MenuItem
+	mSkip        *systray.MenuItem
+	mReset       *systray.MenuItem
+	mShowUI      *systray.MenuItem
 )
 
 const titleMaxLength = 37
@@ -48,11 +47,7 @@ func Run(fc <-chan SystrayMsg, tc chan<- SystrayMsg) {
 			case BackPageMessage:
 				systray.SetTitle("Fora")
 			case TickTimerMessage:
-				focused, err := strconv.ParseBool(msg.Title)
-				if err != nil {
-					focused = true
-				}
-				setTimerTitle(focused, msg.TimeLeft, msg.Title, msg.Paused)
+				setTimerTitle(msg.Focused, msg.TimeLeft, msg.Title, msg.Paused || msg.Held)
 				updatePauseResumeText(msg.Paused)
 			case ScreenChangeMessage:
 				updateMenuItemsState(msg.OnTimerScreen)
@@ -75,12 +70,23 @@ func setTimerTitle(focused bool, timeLeft string, title string, paused bool) {
 	if len(title) > titleMaxLength {
 		title = title[:titleMaxLength] + "..."
 	}
+	if title == "" && !focused {
+		title = "Break"
+	}
 
 	var displayTitle string
-	if paused {
-		displayTitle = fmt.Sprintf("%s %s (paused)", title, timeLeft)
+	if title == "" {
+		if paused {
+			displayTitle = fmt.Sprintf("%s (paused)", timeLeft)
+		} else {
+			displayTitle = timeLeft
+		}
 	} else {
-		displayTitle = fmt.Sprintf("%s %s", title, timeLeft)
+		if paused {
+			displayTitle = fmt.Sprintf("%s %s (paused)", title, timeLeft)
+		} else {
+			displayTitle = fmt.Sprintf("%s %s", title, timeLeft)
+		}
 	}
 
 	systray.SetTitle(displayTitle)

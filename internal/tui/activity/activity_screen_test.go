@@ -107,7 +107,6 @@ func TestHeatmapThresholds(t *testing.T) {
 
 func newScreenWithStats(stats *ActivityStats) activityScreenModel {
 	m := NewActivityScreen()
-	m.loading = false
 	m.stats = stats
 	return m
 }

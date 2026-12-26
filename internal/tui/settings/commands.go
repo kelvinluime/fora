@@ -49,7 +49,7 @@ func fetchTrelloCards() tea.Cmd {
 			return fetchTrelloCardsMessage{nil, err}
 		}
 
-		cards, err := trello.GetCards(currentBoardId)
+		cards, _, err := trello.GetCards(currentBoardId)
 		if err != nil {
 			return fetchTrelloCardsMessage{nil, err}
 		}

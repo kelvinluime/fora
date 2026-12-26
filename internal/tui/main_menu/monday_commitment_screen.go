@@ -7,19 +7,21 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/kelvinluime/fora/internal/config"
 	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/common"
 	"github.com/kelvinluime/fora/styles"
 )
 
 type mondayCommitmentScreenModel struct {
-	textInput   textinput.Model
-	header      string
-	currentWeek string
-	inputErr    string
-	width       int
-	height      int
+	textInput        textinput.Model
+	header           string
+	currentWeek      string
+	inputErr         string
+	width            int
+	height           int
+	lastWeekSessions int
+	weeklyGoal       int
 }
 
 // NewMondayCommitmentScreen builds the screen. It selects the copy variant
@@ -56,9 +58,11 @@ func NewMondayCommitmentScreen(lastWeekSessions, weeklyGoal int, currentWeek str
 	ti.SetValue(strconv.Itoa(prefill))
 
 	return mondayCommitmentScreenModel{
-		textInput:   ti,
-		header:      header,
-		currentWeek: currentWeek,
+		textInput:        ti,
+		header:           header,
+		currentWeek:      currentWeek,
+		lastWeekSessions: lastWeekSessions,
+		weeklyGoal:       weeklyGoal,
 	}
 }
 
@@ -97,20 +101,49 @@ func (m mondayCommitmentScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m mondayCommitmentScreenModel) View() string {
-	var sb strings.Builder
-	sb.WriteString(styles.BoldStyle.Render(m.header))
-	sb.WriteString("\n")
-	sb.WriteString(m.textInput.View())
-	sb.WriteString("\n")
-	if m.inputErr != "" {
-		sb.WriteString(styles.ErrorStyle.Render(m.inputErr))
+	width := m.width
+	if width <= 0 {
+		width = 80
 	}
-	sb.WriteString("\n")
-	sb.WriteString(styles.SubtleStyle.Render("enter to confirm  ·  esc to skip"))
 
-	return lipgloss.NewStyle().
-		Padding(1, 4).
-		Width(m.width).
-		Height(m.height).
-		Render(sb.String())
+	var sb strings.Builder
+	sb.WriteString(common.Header("new week", "", width))
+	sb.WriteString("\n\n")
+
+	// Last week stat line
+	if m.weeklyGoal > 0 {
+		pct := 0
+		if m.weeklyGoal > 0 {
+			pct = m.lastWeekSessions * 100 / m.weeklyGoal
+		}
+		tag := "a fresh start"
+		statLine := fmt.Sprintf(" %s  %d / %d sessions  %s",
+			styles.DMutedStyle.Render("LAST WEEK"),
+			m.lastWeekSessions,
+			m.weeklyGoal,
+			styles.DMutedStyle.Render(fmt.Sprintf("%d%% · %s", pct, tag)),
+		)
+		sb.WriteString(statLine + "\n\n")
+	}
+
+	// Prompt
+	sb.WriteString(" " + styles.DTextBold.Render("This week's focus goal") + "\n")
+	sb.WriteString(" " + styles.DKeyStyle.Render(" "+m.textInput.Value()+" ") + " " + styles.DMutedStyle.Render("sessions") + "\n")
+
+	if m.inputErr != "" {
+		sb.WriteString("\n " + styles.ErrorStyle.Render(m.inputErr) + "\n")
+	}
+
+	content := sb.String()
+	contentLines := strings.Count(content, "\n")
+	keyBarLines := 2
+	filler := m.height - contentLines - keyBarLines
+	if filler > 0 {
+		sb.WriteString(strings.Repeat("\n", filler))
+	}
+	sb.WriteString(common.ThinRule(width))
+	sb.WriteString("\n")
+	sb.WriteString(common.KeyBar("enter", "confirm", "esc", "skip"))
+
+	return common.RenderFrame(sb.String(), width, m.height)
 }

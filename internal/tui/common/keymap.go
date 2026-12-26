@@ -45,11 +45,12 @@ func (kb *KeymapBuilder) Build() map[string]key.Binding {
 // TimerKeymap creates a standard timer keymap
 func TimerKeymap() map[string]key.Binding {
 	return NewKeymapBuilder().
-		AddKey("toggle", []string{" "}, "pause/resume").
+		AddKey("toggle", []string{" ", "p"}, "pause/resume").
 		AddKey("skip", []string{"s"}, "skip").
 		AddKey("reset", []string{"r"}, "reset").
 		AddKey("activity", []string{"a"}, "activity").
 		AddKey("description", []string{"enter"}, "description").
+		AddKey("anonymous", []string{"i"}, "hide").
 		AddCommonKey("back").
 		AddCommonKey("quit").
 		Build()

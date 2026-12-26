@@ -1,4 +1,4 @@
-package select_task
+package cache
 
 import (
 	"testing"
@@ -15,14 +15,14 @@ func TestExtractTrelloCardID(t *testing.T) {
 	}{
 		{
 			name:        "Valid HTTPS URL without slug",
-			input:       "https://trello.com/c/tuEkV9P7",
-			expectedID:  "tuEkV9P7",
+			input:       "https://trello.com/c/AbCd1234",
+			expectedID:  "AbCd1234",
 			shouldMatch: true,
 		},
 		{
 			name:        "Valid HTTPS URL with slug",
-			input:       "https://trello.com/c/tuEkV9P7/card-name-here",
-			expectedID:  "tuEkV9P7",
+			input:       "https://trello.com/c/AbCd1234/card-name-here",
+			expectedID:  "AbCd1234",
 			shouldMatch: true,
 		},
 		{
@@ -44,8 +44,8 @@ func TestExtractTrelloCardID(t *testing.T) {
 			shouldMatch: false,
 		},
 		{
-			name:        "Card name from screenshot",
-			input:       "Book LA Trip hotel",
+			name:        "Card name with several words",
+			input:       "Write the project summary",
 			expectedID:  "",
 			shouldMatch: false,
 		},
@@ -65,14 +65,14 @@ func TestExtractTrelloCardID(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cardID, matched := extractTrelloCardID(tt.input)
+			cardID, matched := ExtractTrelloCardID(tt.input)
 
 			if matched != tt.shouldMatch {
-				t.Errorf("extractTrelloCardID(%q) matched = %v, want %v", tt.input, matched, tt.shouldMatch)
+				t.Errorf("ExtractTrelloCardID(%q) matched = %v, want %v", tt.input, matched, tt.shouldMatch)
 			}
 
 			if cardID != tt.expectedID {
-				t.Errorf("extractTrelloCardID(%q) cardID = %q, want %q", tt.input, cardID, tt.expectedID)
+				t.Errorf("ExtractTrelloCardID(%q) cardID = %q, want %q", tt.input, cardID, tt.expectedID)
 			}
 		})
 	}
@@ -82,11 +82,11 @@ func TestResolveMirrorNames_NonURL(t *testing.T) {
 	// Test that non-URL card names are returned as-is
 	cards := []*trello.Card{
 		{Name: "Regular card name"},
-		{Name: "Book LA Trip hotel"},
-		{Name: "Your Daily Digest for Sun, 1/25 is ready to view"},
+		{Name: "Write the project summary"},
+		{Name: "Release notes for Mon, 1/1 are ready"},
 	}
 
-	resolveMirrorNames(cards)
+	ResolveMirrorNames(cards)
 
 	for _, card := range cards {
 		// Names should be unchanged

@@ -9,33 +9,55 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/kelvinluime/fora/internal/session"
 	"github.com/kelvinluime/fora/internal/tui"
+	"github.com/kelvinluime/fora/internal/tui/common"
 	"github.com/kelvinluime/fora/styles"
 )
 
 type activityScreenModel struct {
-	stats   *ActivityStats // nil while loading
-	loading bool
-	width   int
-	height  int
-	keymap  map[string]key.Binding
-	help    help.Model
+	stats  *ActivityStats // nil if the local read failed
+	width  int
+	height int
+	offset int // weeks scrolled back from current (0 = show current week on right edge)
+	keymap map[string]key.Binding
+	help   help.Model
 }
 
 func NewActivityScreen() activityScreenModel {
 	km := map[string]key.Binding{
-		"back": key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "back")),
-		"quit": key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
+		"back":        key.NewBinding(key.WithKeys("b"), key.WithHelp("b", "back")),
+		"quit":        key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
+		"scrollLeft":  key.NewBinding(key.WithKeys("h", "left"), key.WithHelp("h/←", "older")),
+		"scrollRight": key.NewBinding(key.WithKeys("l", "right"), key.WithHelp("l/→", "newer")),
 	}
-	return activityScreenModel{
-		loading: true,
-		keymap:  km,
-		help:    help.New(),
+	m := activityScreenModel{
+		keymap: km,
+		help:   help.New(),
 	}
+
+	// Synchronous local read (SQLite, no network involved) so the screen
+	// shows real content on its very first render instead of a blank frame
+	// while this same data would otherwise load asynchronously.
+	if stats, err := fetchActivityDataSync(); err == nil {
+		m.stats = stats
+	}
+
+	// Synchronous terminal size read (same syscall tea.WindowSize() uses
+	// internally) so the screen lays out correctly on its very first render
+	// instead of using a zero/default size for one frame until the async
+	// WindowSizeMsg arrives — otherwise the heatmap above renders at the
+	// fallback width and visibly widens once the real size arrives.
+	if w, h := common.TerminalSizeSync(); w > 0 && h > 0 {
+		m.width = w
+		m.height = h
+	}
+
+	return m
 }
 
 func (m activityScreenModel) Init() tea.Cmd {
-	return tea.Batch(tea.WindowSize(), fetchActivityData())
+	return tea.WindowSize()
 }
 
 func (m activityScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -43,46 +65,137 @@ func (m activityScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-	case activityDataMessage:
-		m.loading = false
-		if msg.err == nil {
-			m.stats = msg.stats
-		}
+	case session.TickMsg:
+		// Global session advanced/changed — re-render the header timer.
+		return m, nil
 	case tea.KeyMsg:
 		switch {
 		case key.Matches(msg, m.keymap["back"]):
 			return tui.RootScreen.PopScreen()
 		case key.Matches(msg, m.keymap["quit"]):
 			return m, tea.Quit
+		case msg.String() == "i":
+			common.ToggleHide()
+			return m, nil
+		case key.Matches(msg, m.keymap["scrollLeft"]):
+			m.offset++
+		case key.Matches(msg, m.keymap["scrollRight"]):
+			if m.offset > 0 {
+				m.offset--
+			}
 		}
 	}
 	return m, nil
 }
 
 func (m activityScreenModel) View() string {
-	if m.loading || m.stats == nil {
-		return styles.AppStyle.Render("Loading activity data...")
+	width := m.width
+	if width <= 0 {
+		width = 80
+	}
+
+	if m.stats == nil {
+		var sb strings.Builder
+		sb.WriteString(common.Header("activity", "", width))
+		sb.WriteString("\n\n ")
+		sb.WriteString(styles.DMutedStyle.Render("Loading activity data..."))
+		return common.RenderFrame(sb.String(), width, m.height)
 	}
 
 	s := m.stats
+	dailyTarget := (s.WeeklyGoal + 4) / 5
+
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("%d pomodoros · %s in the last year\n\n",
-		s.TotalLastYear, formatDuration(s.TotalSecsLastYear)))
-	dailyTarget := (s.WeeklyGoal + 4) / 5 // ceil(goal/5)
-	sb.WriteString(renderHeatmap(s.Counts, m.width, dailyTarget))
+
+	// Header — active-session timer + current board (weekly sessions vs goal
+	// already live on the home screen, so no badge here).
+	sb.WriteString(common.Header("activity", common.HeaderRight(), width))
 	sb.WriteString("\n")
-	sb.WriteString(renderStats(s.CurrentStreak, s.BestStreak, s.BestWeekSessions, s.IntentionCompletionRate))
+
+	// Weekly digest promoted ABOVE the grid
 	sb.WriteString("\n")
-	digest := m.renderWeeklyDigest()
-	if digest != "" {
-		sb.WriteString(digest)
+	sb.WriteString(m.renderWeeklyDigestNew())
+	sb.WriteString(common.ThinRule(width))
+	sb.WriteString("\n")
+
+	// Heatmap
+	sb.WriteString("\n")
+	sb.WriteString(renderHeatmap(s.Counts, width, dailyTarget, m.offset))
+	if m.offset > 0 {
+		sb.WriteString(" " + styles.DMutedStyle.Render(fmt.Sprintf("↩ %d week(s) back", m.offset)))
 		sb.WriteString("\n")
 	}
-	sb.WriteString(renderLegend(dailyTarget))
-	sb.WriteString("\n\n")
-	sb.WriteString(styles.SubtleStyle.Render("b: back • q: quit"))
 
-	return styles.AppStyle.Render(sb.String())
+	// Streak stats
+	sb.WriteString(" " + styles.DMutedStyle.Render(renderStatsNew(s.CurrentStreak, s.BestStreak, s.BestWeekSessions, s.IntentionCompletionRate)))
+	sb.WriteString("\n")
+	sb.WriteString(" " + styles.DMutedStyle.Render(renderLegend(dailyTarget)))
+	sb.WriteString("\n")
+
+	// Key bar
+	content := sb.String()
+	contentLines := strings.Count(content, "\n")
+	keyBarLines := 2
+	filler := m.height - contentLines - keyBarLines
+	if filler > 0 {
+		sb.WriteString(strings.Repeat("\n", filler))
+	}
+	sb.WriteString(common.ThinRule(width))
+	sb.WriteString("\n")
+	keys := append([]string{"h/←", "older", "l/→", "newer"}, "i", common.HideLabel())
+	keys = append(keys, "b", "back")
+	sb.WriteString(common.KeyBar(keys...))
+
+	return common.RenderFrame(sb.String(), width, m.height)
+}
+
+func (m activityScreenModel) renderWeeklyDigestNew() string {
+	if m.stats == nil {
+		return ""
+	}
+	s := m.stats
+	if s.LastWeekSessions == 0 && s.PrevWeekSessions == 0 {
+		return " " + styles.DMutedStyle.Render("Complete your first session to start tracking patterns.") + "\n"
+	}
+
+	pace := float64(s.LastWeekSessions) / 7.0
+	delta := s.LastWeekSessions - s.PrevWeekSessions
+	deltaStr := ""
+	if delta > 0 {
+		deltaStr = " " + styles.DGreenStyle.Render(fmt.Sprintf("+%d ↑", delta))
+	} else if delta < 0 {
+		deltaStr = " " + styles.DMutedStyle.Render(fmt.Sprintf("%d fewer", delta))
+	}
+
+	line1 := fmt.Sprintf(" %s   %d sessions%s  ·  %s  ·  %.1f/day avg",
+		styles.DTextBold.Render("LAST 7 DAYS"),
+		s.LastWeekSessions,
+		deltaStr,
+		formatDuration(s.LastWeekSeconds),
+		pace,
+	)
+	if s.LastWeekBestDay != "" {
+		line1 += "  ·  " + styles.DMutedStyle.Render(fmt.Sprintf("best %s (%d)", s.LastWeekBestDay, s.LastWeekBestDayCount))
+	}
+
+	var sb strings.Builder
+	sb.WriteString(line1 + "\n")
+	if s.LastWeekTopTask != "" {
+		task := s.LastWeekTopTask
+		if len(task) > 45 {
+			task = task[:42] + "..."
+		}
+		sb.WriteString(" " + styles.DMutedStyle.Render(fmt.Sprintf("top task: %s · %d sessions", task, s.LastWeekTopTaskCount)) + "\n")
+	}
+	return sb.String()
+}
+
+func renderStatsNew(currentStreak, bestStreak, bestWeekSessions int, intentionCompletionRate float64) string {
+	result := fmt.Sprintf("%d-day streak  ·  best %d days  ·  best week %d", currentStreak, bestStreak, bestWeekSessions)
+	if intentionCompletionRate > 0 {
+		result += fmt.Sprintf("  ·  intention hit %d%%", int(intentionCompletionRate*100))
+	}
+	return result
 }
 
 func (m activityScreenModel) renderWeeklyDigest() string {
@@ -164,16 +277,17 @@ func colsFromWidth(width int) int {
 	return cols
 }
 
-func renderHeatmap(counts map[string]int, width int, dailyTarget int) string {
+func renderHeatmap(counts map[string]int, width int, dailyTarget int, offset int) string {
 	now := time.Now()
 	loc := now.Location()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 
-	// Find the Monday that starts the current week
+	// Find the Monday that starts the current week, then shift back by offset weeks
 	thisMonday := today.AddDate(0, 0, -daysToMondayFrom(today))
+	anchorMonday := thisMonday.AddDate(0, 0, -offset*7)
 
 	cols := colsFromWidth(width)
-	startDate := thisMonday.AddDate(0, 0, -(cols-1)*7)
+	startDate := anchorMonday.AddDate(0, 0, -(cols-1)*7)
 
 	const rows = 7
 
@@ -215,13 +329,13 @@ func renderHeatmap(counts map[string]int, width int, dailyTarget int) string {
 }
 
 // Pre-rendered so cellChar() doesn't allocate on every heatmap cell.
-// 5 levels (like GitHub): empty, L1, L2, L3, L4 — light→dark green.
+// 5 levels: empty, L1–L4 using brand red tints (light→full brand red).
 var (
-	heatmapEmpty = styles.SubtleStyle.Render("░")
-	heatmapL1    = lipgloss.NewStyle().Foreground(lipgloss.Color("#0e4429")).Render("▓")
-	heatmapL2    = lipgloss.NewStyle().Foreground(lipgloss.Color("#006d32")).Render("▓")
-	heatmapL3    = lipgloss.NewStyle().Foreground(lipgloss.Color("#26a641")).Render("█")
-	heatmapL4    = lipgloss.NewStyle().Foreground(lipgloss.Color("#39d353")).Render("█")
+	heatmapEmpty = lipgloss.NewStyle().Foreground(lipgloss.Color("#c9c6c4")).Render("░")
+	heatmapL1    = lipgloss.NewStyle().Foreground(lipgloss.Color("#f0c4b8")).Render("▓")
+	heatmapL2    = lipgloss.NewStyle().Foreground(lipgloss.Color("#f2a794")).Render("▓")
+	heatmapL3    = lipgloss.NewStyle().Foreground(lipgloss.Color("#f4735a")).Render("█")
+	heatmapL4    = lipgloss.NewStyle().Foreground(lipgloss.Color("#ec3013")).Render("█")
 )
 
 // heatmapThresholds returns the 3 cut-points that divide 1..dailyTarget into
@@ -266,7 +380,7 @@ var statsLabelStyle = styles.SubtleStyle
 
 func renderStats(currentStreak, bestStreak, bestWeekSessions int, intentionCompletionRate float64) string {
 	sep := statsLabelStyle.Render("  ·  ")
-	streak := fmt.Sprintf("🔥 %d days", currentStreak)
+	streak := fmt.Sprintf("%d days", currentStreak)
 	best := fmt.Sprintf("%d days", bestStreak)
 
 	result := statsLabelStyle.Render("streak: ") + streak +

@@ -2,121 +2,67 @@ package timer
 
 import (
 	"fmt"
-	"math/rand"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/timer"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/kelvinluime/fora/internal/config"
-	"github.com/kelvinluime/fora/internal/systray"
+	"github.com/kelvinluime/fora/internal/session"
 	"github.com/kelvinluime/fora/internal/tui"
 	"github.com/kelvinluime/fora/internal/tui/common"
 	"github.com/kelvinluime/fora/internal/tui/description"
 	"github.com/kelvinluime/fora/styles"
 )
 
-var breakActivities = []string{
-	"Stand up and stretch for a minute",
-	"Look 20 feet away for 20 seconds",
-	"Drink a glass of water",
-	"Take 5 deep breaths",
-	"Do some neck rolls",
-	"Walk around for a minute",
-	"Close your eyes and rest them",
-	"Step outside for fresh air",
-}
-
+// timerScreenModel is a pure view over the global session controller
+// (internal/session). The countdown itself lives there; this screen is one of
+// the surfaces it counts on (see HoldsTimer).
 type timerScreenModel struct {
-	currentBoardTitle           string
-	currentBoardId              string
-	currentCardId               string
-	currentCardTitle            string
-	completedFocusSessionsToday int
 	help                        help.Model
 	keymap                      map[string]key.Binding
-	focusProgress               progress.Model
-	breakProgress               progress.Model
-	timer                       timer.Model
-	paused                      bool
-	focused                     bool
-	focusDuration               time.Duration
-	breakDuration               time.Duration
-	passed                      time.Duration
+	completedFocusSessionsToday int
+	weeklyGoal                  int
 	width                       int
 	height                      int
 	lastCheckDate               time.Time
-	breakActivity string
-	chainLength   int
-	weeklyGoal    int
 }
 
-func NewTimerScreen(currentBoardTitle string, currentBoardId string, currentCardId, currentCardTitle string) timerScreenModel {
-	var (
-		fp = progress.New(progress.WithDefaultGradient())
-		bp = progress.New(progress.WithGradient("#56E0A3", "#6FF8EE"))
-	)
-
-	fp.ShowPercentage = false
-	bp.ShowPercentage = false
-
-	focusDurationMinutes, _ := config.GetFocusTimerDuration()
-	breakDurationMinutes, _ := config.GetBreakTimerDuration()
-	cachedDuration, focused, _ := config.GetCachedTimerState()
+func NewTimerScreen() timerScreenModel {
 	weeklyGoal, _ := config.GetWeeklyGoal()
-
-	var (
-		focusDuration   = time.Duration(focusDurationMinutes) * time.Minute
-		breakDuration   = time.Duration(breakDurationMinutes) * time.Minute
-		initialDuration time.Duration
-		passed          time.Duration
-	)
-
-	if cachedDuration > 0 &&
-		((focused && cachedDuration <= focusDurationMinutes*60) ||
-			(!focused && cachedDuration <= breakDurationMinutes*60)) {
-		initialDuration = time.Duration(cachedDuration) * time.Second
-		if focused {
-			passed = focusDuration - time.Duration(cachedDuration)*time.Second
-		} else {
-			passed = breakDuration - time.Duration(cachedDuration)*time.Second
-		}
-	} else {
-		initialDuration = focusDuration
-		passed = 0
+	m := timerScreenModel{
+		keymap:        common.TimerKeymap(),
+		help:          help.New(),
+		weeklyGoal:    weeklyGoal,
+		lastCheckDate: time.Now(),
 	}
-
-	return timerScreenModel{
-		keymap:            common.TimerKeymap(),
-		help:              help.New(),
-		focusProgress:     fp,
-		breakProgress:     bp,
-		currentBoardTitle: currentBoardTitle,
-		currentBoardId:    currentBoardId,
-		currentCardId:     currentCardId,
-		currentCardTitle:  currentCardTitle,
-		timer:             timer.New(initialDuration),
-		paused:            false,
-		focused:           focused,
-		focusDuration:     focusDuration,
-		breakDuration:     breakDuration,
-		passed:            passed,
-		lastCheckDate:     time.Now(),
-		weeklyGoal:        weeklyGoal,
+	// Read size and today's count synchronously so the first frame is already
+	// the real layout — no flash of an 80-col fallback or "session 1 of N".
+	if w, h := common.TerminalSizeSync(); w > 0 && h > 0 {
+		m.width, m.height = w, h
 	}
+	if n, err := completedFocusSessionsToday(); err == nil {
+		m.completedFocusSessionsToday = n
+	}
+	return m
 }
+
+// HoldsTimer marks the timer screen as a counting surface: this is the screen
+// the session is for, so the clock runs whenever it's showing.
+func (m timerScreenModel) HoldsTimer() bool { return true }
+
+// IsTimerScreen marks this as the literal timer screen, gating the tray's
+// Pause/Skip/Reset menu items so they're only clickable while this screen is
+// actually showing.
+func (m timerScreenModel) IsTimerScreen() bool { return true }
 
 func (m timerScreenModel) Init() tea.Cmd {
 	return tea.Batch(
 		tea.WindowSize(),
 		tea.SetWindowTitle("Fora"),
-		getCurrentBoardTitle(),
 		getCompletedFocusSessionsToday(),
-		reloadCachedTimerState(),
 	)
 }
 
@@ -126,271 +72,90 @@ func (m timerScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case systray.SystrayMsg:
-		switch msg.Data.(type) {
-		case systray.QuitMessage:
-			return m, tea.Quit
-		case systray.PauseTimerMessage:
-			if m.paused {
-				return resumeTimer(m)
-			}
-			return pauseTimer(m)
-		case systray.ResetTimerMessage:
-			return resetTimer(m)
-		case systray.SkipTimerMessage:
-			return skipToNextCycle(m)
-		}
-	case tea.KeyMsg:
-		switch {
-		case key.Matches(msg, m.keymap["back"]):
-			remainingSeconds := int(m.timer.Timeout.Seconds())
-			config.SetCachedTimerState(remainingSeconds, m.focused)
-			tui.RootScreen.PublishMessage(systray.SystrayMsg{
-				Data: systray.BackPageMessage{},
-			})
-			return tui.RootScreen.PopScreen()
-		case key.Matches(msg, m.keymap["quit"]):
-			remainingSeconds := int(m.timer.Timeout.Seconds())
-			config.SetCachedTimerState(remainingSeconds, m.focused)
-			return m, tea.Quit
-		case key.Matches(msg, m.keymap["toggle"]):
-			if m.paused {
-				return resumeTimer(m)
-			}
-			return pauseTimer(m)
-		case key.Matches(msg, m.keymap["reset"]):
-			return resetTimer(m)
-		case key.Matches(msg, m.keymap["skip"]):
-			return skipToNextCycle(m)
-		case key.Matches(msg, m.keymap["description"]):
-			remainingSeconds := int(m.timer.Timeout.Seconds())
-			config.SetCachedTimerState(remainingSeconds, m.focused)
-			return tui.RootScreen.PushScreen(m, description.NewDescriptionScreenWithTimer(
-				m.currentCardId, m.currentCardTitle,
-				remainingSeconds, m.focused,
-				int(m.focusDuration.Minutes()), int(m.breakDuration.Minutes()),
-				m.currentBoardTitle, m.currentBoardId, m.chainLength,
-			))
-		}
-	case progress.FrameMsg:
-		if m.focused {
-			progressModel, cmd := m.focusProgress.Update(msg)
-			m.focusProgress = progressModel.(progress.Model)
-			return m, cmd
-		} else {
-			progressModel, cmd := m.breakProgress.Update(msg)
-			m.breakProgress = progressModel.(progress.Model)
-			return m, cmd
-		}
-	case getCurrentBoardTitleMessage:
-		m.currentBoardTitle = msg.title
-		return m, nil
-	case getCompletedFocusSessionsTodayMessage:
-		m.completedFocusSessionsToday = msg.count
-		return m, nil
-	case reloadCachedTimerStateMessage:
-		if msg.duration > 0 {
-			m.timer = timer.New(time.Duration(msg.duration) * time.Second)
-			m.focused = msg.focused
-			if msg.focused {
-				m.passed = m.focusDuration - time.Duration(msg.duration)*time.Second
-			} else {
-				m.passed = m.breakDuration - time.Duration(msg.duration)*time.Second
-			}
-		}
-		return m, m.timer.Start()
-	case timer.StartStopMsg:
-		var cmd tea.Cmd
-		m.timer, cmd = m.timer.Update(msg)
-		return m, cmd
-	case timer.TimeoutMsg:
-		var cmds []tea.Cmd
-
-		m.passed = 0
-
-		if m.focused {
-			m.chainLength++
-			m.breakActivity = breakActivities[rand.Intn(len(breakActivities))]
-
-			m.timer.Timeout = m.breakDuration
-			cmds = append(cmds, m.breakProgress.SetPercent(0), saveNewFocusSession(
-				m.currentCardId,
-				m.currentCardTitle,
-				m.currentBoardTitle,
-				m.currentBoardId,
-				int(m.focusDuration.Seconds()),
-				m.chainLength,
-			))
-		} else {
-			m.timer = timer.New(m.focusDuration)
-			cmds = append(cmds, m.focusProgress.SetPercent(0), m.timer.Start())
-		}
-
-		m.focused = !m.focused
-		return m, tea.Batch(cmds...)
-	case saveNewFocusSessionMessage:
+	case session.RolloverMsg:
 		return m, getCompletedFocusSessionsToday()
-	case timer.TickMsg:
-		var cmds []tea.Cmd
-
+	case session.TickMsg:
 		now := time.Now()
 		currentDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		lastDate := time.Date(m.lastCheckDate.Year(), m.lastCheckDate.Month(), m.lastCheckDate.Day(), 0, 0, 0, 0, m.lastCheckDate.Location())
-
 		if !currentDate.Equal(lastDate) {
 			m.lastCheckDate = now
-			cmds = append(cmds, getCompletedFocusSessionsToday())
+			return m, getCompletedFocusSessionsToday()
 		}
-
-		if m.paused {
-			return m, tea.Batch(cmds...)
+		return m, nil
+	case tea.KeyMsg:
+		snap := session.Default.Snapshot()
+		switch {
+		case key.Matches(msg, m.keymap["back"]):
+			return tui.RootScreen.PopScreen()
+		case key.Matches(msg, m.keymap["quit"]):
+			return m, tea.Quit
+		case key.Matches(msg, m.keymap["toggle"]):
+			session.Default.Toggle()
+			return m, nil
+		case key.Matches(msg, m.keymap["reset"]):
+			session.Default.Reset()
+			return m, nil
+		case key.Matches(msg, m.keymap["skip"]):
+			session.Default.Skip()
+			return m, nil
+		case key.Matches(msg, m.keymap["description"]):
+			return tui.RootScreen.PushScreen(m, description.NewDescriptionScreen(snap.CardID, snap.CardTitle))
+		case key.Matches(msg, m.keymap["anonymous"]):
+			session.Default.SetAnonymous(!snap.Anonymous)
+			return m, nil
 		}
-
-		var cmd tea.Cmd
-
-		m.passed += m.timer.Interval
-
-		if m.focused {
-			pct := int((m.passed.Seconds() / m.focusDuration.Seconds()) * 100)
-			cmds = append(cmds, m.focusProgress.SetPercent(float64(pct)/100))
-		} else {
-			pct := int((m.passed.Seconds() / m.breakDuration.Seconds()) * 100)
-			cmds = append(cmds, m.breakProgress.SetPercent(float64(pct)/100))
-		}
-
-		m.timer, cmd = m.timer.Update(msg)
-		cmds = append(cmds, cmd)
-
-		var title string
-		if m.focused {
-			title = m.currentCardTitle
-		} else {
-			title = "Break"
-		}
-
-		tui.RootScreen.PublishMessage(systray.SystrayMsg{
-			Data: systray.TickTimerMessage{
-				TimeLeft: durationToMMSS(m.timer.Timeout),
-				Title:    title,
-				Paused:   m.paused,
-			},
-		})
-
-		return m, tea.Batch(cmds...)
+	case getCompletedFocusSessionsTodayMessage:
+		m.completedFocusSessionsToday = msg.count
+		return m, nil
 	}
 
 	return m, nil
 }
 
-func pauseTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
-	m.timer = timer.New(m.timer.Timeout)
-	m.paused = true
-
-	var title string
-	if m.focused {
-		title = m.currentCardTitle
-	} else {
-		title = "Break"
-	}
-	tui.RootScreen.PublishMessage(systray.SystrayMsg{
-		Data: systray.TickTimerMessage{
-			TimeLeft: durationToMMSS(m.timer.Timeout),
-			Title:    title,
-			Paused:   true,
-		},
-	})
-
-	return m, m.timer.Stop()
+// bigDigitRows is a 3-line LCD-style font for 0–9.
+var bigDigitRows = [10][3]string{
+	{" _ ", "| |", "|_|"}, // 0
+	{"   ", "  |", "  |"}, // 1
+	{" _ ", " _|", "|_ "}, // 2
+	{" _ ", " _|", " _|"}, // 3
+	{"   ", "|_|", "  |"}, // 4
+	{" _ ", "|_ ", " _|"}, // 5
+	{" _ ", "|_ ", "|_|"}, // 6
+	{" _ ", "  |", "  |"}, // 7
+	{" _ ", "|_|", "|_|"}, // 8
+	{" _ ", "|_|", " _|"}, // 9
 }
 
-func resumeTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
-	m.timer = timer.New(m.timer.Timeout)
-	m.paused = false
+var bigColonRows = [3]string{" ", "·", "·"}
 
-	var title string
-	if m.focused {
-		title = m.currentCardTitle
-	} else {
-		title = "Break"
+// renderBigClock renders mmss (e.g. "04:56") as 3 stacked rows of LCD-style digits.
+func renderBigClock(mmss string, color lipgloss.TerminalColor) string {
+	style := lipgloss.NewStyle().Foreground(color).Bold(true)
+	var lines [3]strings.Builder
+	for _, ch := range mmss {
+		if ch == ':' {
+			for i, r := range bigColonRows {
+				lines[i].WriteString(style.Render(r))
+				lines[i].WriteString("  ")
+			}
+		} else if ch >= '0' && ch <= '9' {
+			rows := bigDigitRows[ch-'0']
+			for i, r := range rows {
+				lines[i].WriteString(style.Render(r))
+				lines[i].WriteString(" ")
+			}
+		}
 	}
-	tui.RootScreen.PublishMessage(systray.SystrayMsg{
-		Data: systray.TickTimerMessage{
-			TimeLeft: durationToMMSS(m.timer.Timeout),
-			Title:    title,
-			Paused:   false,
-		},
-	})
-
-	return m, m.timer.Start()
-}
-
-func resetTimer(m timerScreenModel) (timerScreenModel, tea.Cmd) {
-	m.passed = 0
-	m.paused = false
-
-	var duration time.Duration
-	var title string
-	var resetProgressCmd tea.Cmd
-
-	if m.focused {
-		duration = m.focusDuration
-		title = m.currentCardTitle
-		resetProgressCmd = m.focusProgress.SetPercent(0)
-	} else {
-		duration = m.breakDuration
-		title = "Break"
-		resetProgressCmd = m.breakProgress.SetPercent(0)
-	}
-
-	m.timer = timer.New(duration)
-	tui.RootScreen.PublishMessage(systray.SystrayMsg{
-		Data: systray.TickTimerMessage{
-			TimeLeft: durationToMMSS(duration),
-			Title:    title,
-			Paused:   m.paused,
-		},
-	})
-	return m, tea.Batch(
-		resetProgressCmd,
-		m.timer.Start(),
-	)
-}
-
-func skipToNextCycle(m timerScreenModel) (timerScreenModel, tea.Cmd) {
-	var cmds []tea.Cmd
-
-	if m.focused && m.passed > 0 {
-		// Save the partial focus session so no work is lost.
-		elapsed := int(m.passed.Seconds())
-		cmds = append(cmds, saveNewFocusSession(
-			m.currentCardId,
-			m.currentCardTitle,
-			m.currentBoardTitle,
-			m.currentBoardId,
-			elapsed,
-			0, // chain broken — don't count this toward flow
-		))
-	}
-
-	m.passed = 0
-
-	if m.focused {
-		// Skipping a focus session breaks the chain.
-		m.chainLength = 0
-		m.timer = timer.New(m.breakDuration)
-		cmds = append(cmds, m.breakProgress.SetPercent(0))
-	} else {
-		// Skipping the break to stay in flow — chain persists (deep engagement signal).
-		m.timer = timer.New(m.focusDuration)
-		cmds = append(cmds, m.focusProgress.SetPercent(0))
-	}
-
-	m.focused = !m.focused
-	cmds = append(cmds, m.timer.Start())
-	return m, tea.Batch(cmds...)
+	return " " + lines[0].String() + "\n" +
+		" " + lines[1].String() + "\n" +
+		" " + lines[2].String()
 }
 
 func durationToMMSS(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
 	totalSeconds := int(d.Seconds())
 	minutes := totalSeconds / 60
 	seconds := totalSeconds % 60
@@ -398,79 +163,102 @@ func durationToMMSS(d time.Duration) string {
 }
 
 func (m timerScreenModel) View() string {
+	snap := session.Default.Snapshot()
+
+	width := m.width
+	if width <= 0 {
+		width = 80
+	}
+
+	// Hide mode: leave the "working on" line blank rather than a redaction bar.
+	cardTitle := snap.CardTitle
+	if snap.Anonymous {
+		cardTitle = ""
+	}
+
+	var sessionLabel string
+	if snap.Focused {
+		perWeek := m.weeklyGoal / 5
+		sessionLabel = fmt.Sprintf("session %d of %d", m.completedFocusSessionsToday+1, perWeek)
+	} else {
+		sessionLabel = "break"
+	}
+	if snap.Paused {
+		sessionLabel += " · paused"
+	}
+
 	var sb strings.Builder
+	sb.WriteString(common.Header("timer", common.HeaderRight(), width))
+	sb.WriteString("\n")
 
-	sb.WriteString("current board: ")
-	sb.WriteString(activeForegroundBold.Render(m.currentBoardTitle))
+	// Working on
+	sb.WriteString("\n")
+	sb.WriteString(" " + styles.DMutedStyle.Render("WORKING ON"))
+	sb.WriteString("\n")
+	sb.WriteString(" " + styles.DTextBold.Render(cardTitle))
+	sb.WriteString("\n")
+
+	// Colour palette: brand red for focus, green for break, muted when paused
+	var clockColor lipgloss.TerminalColor = styles.DsignBrand
+	if !snap.Focused {
+		clockColor = styles.DsignGreen
+	}
+	if snap.Paused {
+		clockColor = styles.DsignMuted
+	}
+
+	// Large 3-line clock
+	clock := durationToMMSS(snap.Remaining)
+	sb.WriteString("\n")
+	sb.WriteString(renderBigClock(clock, clockColor))
 	sb.WriteString("\n\n")
-	sb.WriteString("🚀 card: ")
-	sb.WriteString(activeForegroundBold.Render(m.currentCardTitle))
-	sb.WriteString("\n\n")
 
-	if m.focused {
-		progressPercent := float64(m.passed) / float64(m.focusDuration)
-		sb.WriteString(m.focusProgress.ViewAs(progressPercent))
-	} else {
-		progressPercent := float64(m.passed) / float64(m.breakDuration)
-		sb.WriteString(m.breakProgress.ViewAs(progressPercent))
-	}
-	sb.WriteString(" ")
-	sb.WriteString(durationToMMSS(m.timer.Timeout))
-
-	if m.paused {
-		sb.WriteString(" ")
-		sb.WriteString(styles.WarningStyle.Render("(paused)"))
-	} else if !m.focused {
-		sb.WriteString(" (break)")
+	// Segmented progress bar
+	totalDuration := snap.FocusDur
+	if !snap.Focused {
+		totalDuration = snap.BreakDur
 	}
 
+	barWidth := width - 30
+	if barWidth < 10 {
+		barWidth = 10
+	}
+	if barWidth > 60 {
+		barWidth = 60
+	}
+	filled := 0
+	if totalDuration > 0 {
+		filled = int(float64(snap.Elapsed) / float64(totalDuration) * float64(barWidth))
+	}
+	if filled > barWidth {
+		filled = barWidth
+	}
+	if filled < 0 {
+		filled = 0
+	}
+
+	filledBar := lipgloss.NewStyle().Foreground(clockColor).Render(strings.Repeat("▬", filled))
+	emptyBar := lipgloss.NewStyle().Foreground(styles.DsignDivider).Render(strings.Repeat("▬", barWidth-filled))
+
+	sb.WriteString(" " + filledBar + emptyBar)
 	sb.WriteString("\n")
 
-	if m.focused {
-		if m.chainLength >= 3 {
-			sb.WriteString("  ")
-			sb.WriteString(styles.SuccessStyle.Render(fmt.Sprintf("🔥 %d sessions in a row", m.chainLength)))
-			sb.WriteString("\n")
-		}
-	} else {
-		if m.breakActivity != "" {
-			sb.WriteString("  ")
-			sb.WriteString(styles.SubtleStyle.Render("try: "))
-			sb.WriteString(m.breakActivity)
-			sb.WriteString("\n")
-		}
-	}
-
-	// Session count with goal derived from weekly target
-	dailyGoal := m.weeklyGoal / 5
-	if dailyGoal < 1 {
-		dailyGoal = 4
-	}
-	sb.WriteString("\n")
-	sb.WriteString(styles.SubtleStyle.Render(fmt.Sprintf("🌱 %d sessions today  ·  daily goal: %d", m.completedFocusSessionsToday, dailyGoal)))
+	// Session / break label (moved off the header so it matches the other
+	// screens' "timer" label + shared HeaderRight).
+	sb.WriteString(" " + styles.DMutedStyle.Render(sessionLabel))
 	sb.WriteString("\n")
 
-	mainContent := sb.String()
-	helpKeys := []string{"toggle", "skip", "reset", "description", "back", "quit"}
-	help := m.help.ShortHelpView(common.ExtractKeyBindings(m.keymap, helpKeys))
-
-	mainLines := strings.Count(mainContent, "\n") + 1
-	helpLines := strings.Count(help, "\n") + 1
-
-	fillerLines := 0
-	if m.height > 0 {
-		fillerLines = m.height - mainLines - helpLines - 3
-		if fillerLines < 0 {
-			fillerLines = 0
-		}
+	// Filler + key bar
+	content := sb.String()
+	contentLines := strings.Count(content, "\n")
+	filler := m.height - contentLines - 2 // 2 = thinRule + keyBar
+	if filler < 0 {
+		filler = 0
 	}
+	sb.WriteString(strings.Repeat("\n", filler))
+	sb.WriteString(common.ThinRule(width))
+	sb.WriteString("\n")
+	sb.WriteString(common.KeyBar("space", "pause", "s", "skip", "r", "reset", "enter", "notes", "i", common.HideLabel(), "b", "back"))
 
-	filler := strings.Repeat("\n", fillerLines)
-	finalContent := mainContent + filler + help
-
-	return lipgloss.NewStyle().
-		Padding(1, 4).
-		Width(m.width).
-		Height(m.height).
-		Render(finalContent)
+	return common.RenderFrame(sb.String(), width, m.height)
 }

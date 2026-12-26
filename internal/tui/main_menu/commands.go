@@ -58,7 +58,7 @@ func preCacheCards() tea.Cmd {
 			return preCacheCardsMessage{nil, nil}
 		}
 
-		cards, err := trello.GetCards(currentBoardId)
+		cards, _, err := trello.GetCards(currentBoardId)
 		if err != nil {
 			return preCacheCardsMessage{nil, err}
 		}
@@ -68,55 +68,113 @@ func preCacheCards() tea.Cmd {
 }
 
 type weeklyProgressMessage struct {
-	goal      int
-	completed int
-	err       error
+	goal           int
+	completed      int
+	dailyCompleted int
+	currentStreak  int
+	yearTotal      int
+	err            error
+}
+
+// fetchWeeklyProgressSync computes weekly progress stats directly (no
+// tea.Cmd indirection). It only reads local focus_sessions data (SQLite,
+// fast, no network involved), so the screen calls it synchronously at
+// construction time — before its first render — instead of dispatching it
+// as an async command and showing stale/zero values for a moment.
+func fetchWeeklyProgressSync() weeklyProgressMessage {
+	goal, err := config.GetWeeklyGoal()
+	if err != nil {
+		return weeklyProgressMessage{err: err}
+	}
+
+	now := time.Now()
+	loc := now.Location()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+
+	// Weekly sessions
+	wd := int(today.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	thisMonday := today.AddDate(0, 0, -(wd - 1))
+	nextMonday := thisMonday.AddDate(0, 0, 7)
+
+	weeklyRows, err := db.Query(`SELECT COUNT(*) FROM focus_sessions WHERE end_time >= ? AND end_time < ? AND skipped = 0`,
+		thisMonday.UTC().Format(time.RFC3339), nextMonday.UTC().Format(time.RFC3339))
+	if err != nil {
+		return weeklyProgressMessage{goal: goal, err: err}
+	}
+	var completed int
+	if weeklyRows.Next() {
+		weeklyRows.Scan(&completed)
+	}
+	weeklyRows.Close()
+
+	// Daily sessions
+	dailyRows, err := db.Query(`SELECT COUNT(*) FROM focus_sessions WHERE end_time >= ? AND end_time < ? AND skipped = 0`,
+		today.UTC().Format(time.RFC3339), today.AddDate(0, 0, 1).UTC().Format(time.RFC3339))
+	var dailyCompleted int
+	if err == nil {
+		if dailyRows.Next() {
+			dailyRows.Scan(&dailyCompleted)
+		}
+		dailyRows.Close()
+	}
+
+	// Year total
+	yearStart := time.Date(today.Year(), 1, 1, 0, 0, 0, 0, loc).UTC().Format(time.RFC3339)
+	yearRows, err := db.Query(`SELECT COUNT(*) FROM focus_sessions WHERE end_time >= ? AND skipped = 0`, yearStart)
+	var yearTotal int
+	if err == nil {
+		if yearRows.Next() {
+			yearRows.Scan(&yearTotal)
+		}
+		yearRows.Close()
+	}
+
+	// Current streak: get all distinct session days in last 400 days, compute streak in Go
+	streakStart := today.AddDate(0, 0, -400).UTC().Format(time.RFC3339)
+	streakRows, err := db.Query(
+		`SELECT DISTINCT date(end_time, 'localtime') FROM focus_sessions WHERE end_time >= ? AND skipped = 0 ORDER BY 1 DESC`,
+		streakStart)
+	var currentStreak int
+	if err == nil {
+		daySet := make(map[string]bool)
+		for streakRows.Next() {
+			var day string
+			streakRows.Scan(&day)
+			daySet[day] = true
+		}
+		streakRows.Close()
+		for d := today; ; d = d.AddDate(0, 0, -1) {
+			if daySet[d.Format("2006-01-02")] {
+				currentStreak++
+			} else {
+				break
+			}
+		}
+	}
+
+	return weeklyProgressMessage{
+		goal:           goal,
+		completed:      completed,
+		dailyCompleted: dailyCompleted,
+		yearTotal:      yearTotal,
+		currentStreak:  currentStreak,
+	}
 }
 
 func fetchWeeklyProgress() tea.Cmd {
 	return func() tea.Msg {
-		goal, err := config.GetWeeklyGoal()
-		if err != nil {
-			return weeklyProgressMessage{err: err}
-		}
-
-		now := time.Now()
-		loc := now.Location()
-
-		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-
-		// Find Monday of the current week
-		wd := int(today.Weekday()) // Sunday=0, Monday=1, ..., Saturday=6
-		if wd == 0 {
-			wd = 7
-		}
-		daysToMonday := wd - 1
-		thisMonday := today.AddDate(0, 0, -daysToMonday)
-		nextMonday := thisMonday.AddDate(0, 0, 7)
-
-		startUTC := thisMonday.UTC().Format(time.RFC3339)
-		endUTC := nextMonday.UTC().Format(time.RFC3339)
-
-		rows, err := db.Query(`SELECT COUNT(*) FROM focus_sessions WHERE end_time >= ? AND end_time < ?`, startUTC, endUTC)
-		if err != nil {
-			return weeklyProgressMessage{goal: goal, err: err}
-		}
-		defer rows.Close()
-
-		var completed int
-		if rows.Next() {
-			rows.Scan(&completed)
-		}
-
-		return weeklyProgressMessage{goal: goal, completed: completed}
+		return fetchWeeklyProgressSync()
 	}
 }
 
 type mondayCommitmentMessage struct {
-	show            bool
+	show             bool
 	lastWeekSessions int
-	weeklyGoal      int
-	currentWeek     string
+	weeklyGoal       int
+	currentWeek      string
 }
 
 func fetchMondayCommitment() tea.Cmd {
