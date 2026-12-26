@@ -21,6 +21,15 @@
 
 ## Installation
 
+### Homebrew (macOS)
+
+```bash
+brew trust --formula kelvinluime/tap/fora
+brew install kelvinluime/tap/fora
+```
+
+Homebrew builds Fora from source, so you need Apple's Command Line Tools, even if you have Xcode. If they're missing, run `xcode-select --install` first.
+
 ### Build from Source
 
 ```bash
